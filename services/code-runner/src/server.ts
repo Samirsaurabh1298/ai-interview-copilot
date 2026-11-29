@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fastify, { FastifyRequest, FastifyReply } from "fastify";
 import cors from "@fastify/cors";
 import { CodeValidationRequestSchema } from "@ai-copilot/contracts";
@@ -29,6 +30,12 @@ export async function buildRunnerServer(options?: RunnerServerOptions) {
     options?.allowUnauthenticated ??
     (!configuredSecret && process.env.NODE_ENV === "test");
 
+  if (!allowUnauth && !configuredSecret) {
+    throw new Error(
+      "Code Runner Server cannot start unauthenticated: CODE_RUNNER_SECRET or CODE_RUNNER_AUTH_TOKEN must be configured."
+    );
+  }
+
   const app = fastify({
     logger: {
       level: process.env.NODE_ENV === "test" ? "silent" : "info",
@@ -52,7 +59,14 @@ export async function buildRunnerServer(options?: RunnerServerOptions) {
     const token =
       bearer || (typeof runnerHeader === "string" ? runnerHeader : undefined);
 
-    if (!token || (configuredSecret && token !== configuredSecret)) {
+    const expectedBuf = configuredSecret ? Buffer.from(configuredSecret, "utf8") : null;
+    const tokenBuf = token ? Buffer.from(token, "utf8") : null;
+    const tokenValid =
+      Boolean(tokenBuf && expectedBuf) &&
+      tokenBuf!.length === expectedBuf!.length &&
+      crypto.timingSafeEqual(tokenBuf!, expectedBuf!);
+
+    if (!token || (configuredSecret && !tokenValid) || (!configuredSecret && !allowUnauth)) {
       return reply.status(401).send({
         error: "Unauthorized",
         message: "Invalid or missing runner authentication token",

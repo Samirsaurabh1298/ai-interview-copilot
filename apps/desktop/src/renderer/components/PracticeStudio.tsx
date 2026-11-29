@@ -333,7 +333,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
       setIsRunningTests(true);
       setTestRunsCount((prev) => prev + 1);
       setWorkspaceTab("tests");
-      const result = await ApiClient.validateCode({
+      const result = await ApiClient.validatePracticeCode({
         language: selectedChallenge.language || "typescript",
         code: isMultiFileChallenge ? "" : code,
         ...(isMultiFileChallenge ? { files: repoFiles } : {}),
@@ -390,7 +390,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
           }))
         : [];
 
-      const resp = await ApiClient.generateAnswer({
+      const resp = await ApiClient.generatePracticeAnswer({
         task: "debug",
         question: userText,
         code: isMultiFileChallenge && activeFilePath ? repoFiles[activeFilePath] ?? code : code,
@@ -471,7 +471,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
       let finalTestRun = testResult;
       if (!finalTestRun) {
         try {
-          finalTestRun = await ApiClient.validateCode({
+          finalTestRun = await ApiClient.validatePracticeCode({
             language: selectedChallenge.language || "typescript",
             code: isMultiFileChallenge ? "" : code,
             ...(isMultiFileChallenge ? { files: repoFiles } : {}),

@@ -29,6 +29,13 @@
       "when": 1795919511749,
       "tag": "0003_mysterious_mephisto",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1795922400223,
+      "tag": "0004_clever_jack_power",
+      "breakpoints": true
     }
   ]
 }

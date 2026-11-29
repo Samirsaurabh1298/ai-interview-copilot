@@ -1,4 +1,4 @@
-import { desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { getDb } from "../db/connection.js";
 import { runnerExecutionJobs } from "../db/schema.js";
 
@@ -16,14 +16,21 @@ export interface RunnerExecutionJobRecord {
   completedAt: Date | null;
 }
 
-function isUniqueConstraintError(err: unknown): boolean {
+function isActiveSessionConflictError(err: unknown): boolean {
   if (!err || typeof err !== "object") return false;
-  const anyErr = err as { code?: string; cause?: { code?: string }; message?: string };
-  if (anyErr.code === "23505" || anyErr.cause?.code === "23505") {
+  const anyErr = err as {
+    code?: string;
+    constraint?: string;
+    cause?: { code?: string; constraint?: string };
+    message?: string;
+  };
+  const code = anyErr.code ?? anyErr.cause?.code;
+  const constraint = anyErr.constraint ?? anyErr.cause?.constraint;
+  if (constraint === "uniq_runner_active_session") {
     return true;
   }
   const msg = String(anyErr.message || "").toLowerCase();
-  return msg.includes("uniq_runner_active_session") || msg.includes("duplicate key value");
+  return code === "23505" && msg.includes("uniq_runner_active_session");
 }
 
 export class RunnerJobRepository {
@@ -41,10 +48,11 @@ export class RunnerJobRepository {
         orgId: params.orgId ?? null,
         status: "QUEUED",
         payloadHash: params.payloadHash,
+        createdAt: sql`clock_timestamp()`,
       });
       return { enqueued: true };
     } catch (err: unknown) {
-      if (isUniqueConstraintError(err)) {
+      if (isActiveSessionConflictError(err)) {
         return { enqueued: false };
       }
       throw err;
@@ -59,7 +67,6 @@ export class RunnerJobRepository {
     reason: Record<string, unknown>;
   }): Promise<void> {
     const db = await getDb();
-    const now = new Date();
     await db.insert(runnerExecutionJobs).values({
       id: params.id,
       sessionId: params.sessionId ?? null,
@@ -67,8 +74,8 @@ export class RunnerJobRepository {
       status: "REJECTED",
       payloadHash: params.payloadHash,
       resultJson: params.reason,
-      createdAt: now,
-      completedAt: now,
+      createdAt: sql`clock_timestamp()`,
+      completedAt: sql`clock_timestamp()`,
     });
   }
 
@@ -80,7 +87,7 @@ export class RunnerJobRepository {
         status: "RUNNING",
         startedAt: sql`clock_timestamp()`,
       })
-      .where(eq(runnerExecutionJobs.id, jobId));
+      .where(and(eq(runnerExecutionJobs.id, jobId), eq(runnerExecutionJobs.status, "QUEUED")));
   }
 
   public async markCompleted(jobId: string, resultJson: Record<string, unknown>): Promise<void> {
@@ -92,7 +99,12 @@ export class RunnerJobRepository {
         resultJson,
         completedAt: sql`clock_timestamp()`,
       })
-      .where(eq(runnerExecutionJobs.id, jobId));
+      .where(
+        and(
+          eq(runnerExecutionJobs.id, jobId),
+          inArray(runnerExecutionJobs.status, ["QUEUED", "RUNNING"])
+        )
+      );
   }
 
   public async markFailed(jobId: string, errorJson: Record<string, unknown>): Promise<void> {
@@ -104,7 +116,12 @@ export class RunnerJobRepository {
         resultJson: errorJson,
         completedAt: sql`clock_timestamp()`,
       })
-      .where(eq(runnerExecutionJobs.id, jobId));
+      .where(
+        and(
+          eq(runnerExecutionJobs.id, jobId),
+          inArray(runnerExecutionJobs.status, ["QUEUED", "RUNNING"])
+        )
+      );
   }
 
   public async markRejected(jobId: string, reasonJson: Record<string, unknown>): Promise<void> {
@@ -116,15 +133,55 @@ export class RunnerJobRepository {
         resultJson: reasonJson,
         completedAt: sql`clock_timestamp()`,
       })
-      .where(eq(runnerExecutionJobs.id, jobId));
+      .where(
+        and(
+          eq(runnerExecutionJobs.id, jobId),
+          inArray(runnerExecutionJobs.status, ["QUEUED", "RUNNING"])
+        )
+      );
   }
 
-  public async listJobsBySession(sessionId: string): Promise<RunnerExecutionJobRecord[]> {
+  /**
+   * Reclaims abandoned QUEUED/RUNNING runner jobs whose age exceeds staleAfterMs,
+   * preventing pod crashes or transient DB errors from permanently locking a session.
+   */
+  public async reclaimStaleActiveJobs(
+    sessionId?: string,
+    staleAfterMs: number = 30000
+  ): Promise<number> {
+    const db = await getDb();
+    const staleSecs = Math.max(1, Math.ceil(staleAfterMs / 1000));
+    const whereConditions = [
+      inArray(runnerExecutionJobs.status, ["QUEUED", "RUNNING"]),
+      sql`COALESCE(${runnerExecutionJobs.startedAt}, ${runnerExecutionJobs.createdAt}) + (${staleSecs} * interval '1 second') < clock_timestamp()`,
+    ];
+    if (sessionId) {
+      whereConditions.push(eq(runnerExecutionJobs.sessionId, sessionId));
+    }
+
+    const updated = await db
+      .update(runnerExecutionJobs)
+      .set({
+        status: "FAILED",
+        resultJson: { error: "STALE_JOB_RECLAIMED" },
+        completedAt: sql`clock_timestamp()`,
+      })
+      .where(and(...whereConditions))
+      .returning();
+
+    return updated.length;
+  }
+
+  public async listJobsBySession(
+    sessionId: string,
+    limit: number = 50
+  ): Promise<RunnerExecutionJobRecord[]> {
     const db = await getDb();
     return db
       .select()
       .from(runnerExecutionJobs)
       .where(eq(runnerExecutionJobs.sessionId, sessionId))
-      .orderBy(desc(runnerExecutionJobs.createdAt));
+      .orderBy(desc(runnerExecutionJobs.createdAt))
+      .limit(Math.max(1, Math.min(limit, 200)));
   }
 }

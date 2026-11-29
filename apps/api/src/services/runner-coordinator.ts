@@ -16,6 +16,8 @@ export { RunAlreadyInProgressError, RunnerBusyError };
 export interface RunnerCoordinatorOptions {
   maxConcurrentJobs?: number | undefined;
   queueTimeoutMs?: number | undefined;
+  staleJobTtlMs?: number | undefined;
+  allowLocalFallback?: boolean | undefined;
   repo?: RunnerJobRepository | undefined;
   runnerClient?: CodeRunnerClient | undefined;
 }
@@ -23,6 +25,7 @@ export interface RunnerCoordinatorOptions {
 export class RunnerExecutionCoordinator {
   private readonly semaphore: BoundedSemaphore;
   private readonly queueTimeoutMs: number;
+  private readonly staleJobTtlMs: number;
   private readonly repo: RunnerJobRepository;
   private readonly runnerClient: CodeRunnerClient;
   private readonly inFlightSessions = new Set<string>();
@@ -34,6 +37,9 @@ export class RunnerExecutionCoordinator {
     this.queueTimeoutMs =
       options?.queueTimeoutMs ??
       Math.max(50, parseInt(process.env.RUNNER_QUEUE_TIMEOUT_MS || "5000", 10) || 5000);
+    this.staleJobTtlMs =
+      options?.staleJobTtlMs ??
+      Math.max(30000, this.queueTimeoutMs + 25000);
 
     this.semaphore = new BoundedSemaphore(maxConcurrent, this.queueTimeoutMs);
     this.repo = options?.repo ?? new RunnerJobRepository();
@@ -42,6 +48,7 @@ export class RunnerExecutionCoordinator {
       new CodeRunnerClient({
         maxConcurrentJobs: maxConcurrent,
         queueTimeoutMs: this.queueTimeoutMs,
+        allowLocalFallback: options?.allowLocalFallback ?? (process.env.NODE_ENV === "test"),
       });
   }
 
@@ -55,6 +62,23 @@ export class RunnerExecutionCoordinator {
 
   public getJobRepo(): RunnerJobRepository {
     return this.repo;
+  }
+
+  public async reclaimStaleJobs(sessionId?: string): Promise<number> {
+    return this.repo.reclaimStaleActiveJobs(sessionId, this.staleJobTtlMs);
+  }
+
+  private async persistWithRetry(fn: () => Promise<void>, label: string): Promise<void> {
+    try {
+      await fn();
+    } catch (firstErr) {
+      try {
+        await new Promise((r) => setTimeout(r, 25));
+        await fn();
+      } catch (retryErr) {
+        console.error(`[RunnerExecutionCoordinator] Failed to persist ${label}:`, retryErr ?? firstErr);
+      }
+    }
   }
 
   public async executeValidation(params: {
@@ -81,38 +105,57 @@ export class RunnerExecutionCoordinator {
 
     if (sessionId) {
       if (this.inFlightSessions.has(sessionId)) {
-        await this.repo
-          .recordRejectedJob({
-            id: jobId,
-            sessionId,
-            orgId,
-            payloadHash,
-            reason: { error: "RUN_ALREADY_IN_PROGRESS" },
-          })
-          .catch(() => {});
+        await this.persistWithRetry(
+          () =>
+            this.repo.recordRejectedJob({
+              id: jobId,
+              sessionId,
+              orgId,
+              payloadHash,
+              reason: { error: "RUN_ALREADY_IN_PROGRESS" },
+            }),
+          "rejected duplicate job"
+        );
         throw new RunAlreadyInProgressError();
       }
       this.inFlightSessions.add(sessionId);
     }
 
     try {
-      const enqueueRes = await this.repo.tryEnqueueJob({
+      let enqueueRes = await this.repo.tryEnqueueJob({
         id: jobId,
         sessionId,
         orgId,
         payloadHash,
       });
 
-      if (!enqueueRes.enqueued) {
-        await this.repo
-          .recordRejectedJob({
-            id: `rjob_rej_${crypto.randomUUID()}`,
+      if (!enqueueRes.enqueued && sessionId) {
+        // Attempt stale lock recovery in case an earlier pod crashed mid-run
+        const reclaimed = await this.repo
+          .reclaimStaleActiveJobs(sessionId, this.staleJobTtlMs)
+          .catch(() => 0);
+        if (reclaimed > 0) {
+          enqueueRes = await this.repo.tryEnqueueJob({
+            id: jobId,
             sessionId,
             orgId,
             payloadHash,
-            reason: { error: "RUN_ALREADY_IN_PROGRESS" },
-          })
-          .catch(() => {});
+          });
+        }
+      }
+
+      if (!enqueueRes.enqueued) {
+        await this.persistWithRetry(
+          () =>
+            this.repo.recordRejectedJob({
+              id: `rjob_rej_${crypto.randomUUID()}`,
+              sessionId,
+              orgId,
+              payloadHash,
+              reason: { error: "RUN_ALREADY_IN_PROGRESS" },
+            }),
+          "rejected concurrent DB job"
+        );
         throw new RunAlreadyInProgressError();
       }
 
@@ -121,46 +164,55 @@ export class RunnerExecutionCoordinator {
         releaseSlot = await this.semaphore.acquire(this.queueTimeoutMs);
       } catch (err: unknown) {
         if (err instanceof RunnerBusyError) {
-          await this.repo
-            .markRejected(jobId, {
-              error: "RUNNER_BUSY",
-              testExecutionStatus: "UNAVAILABLE",
-              message: err.message,
-            })
-            .catch(() => {});
+          await this.persistWithRetry(
+            () =>
+              this.repo.markRejected(jobId, {
+                error: "RUNNER_BUSY",
+                testExecutionStatus: "UNAVAILABLE",
+                message: err.message,
+              }),
+            "markRejected RUNNER_BUSY"
+          );
         } else {
-          await this.repo
-            .markFailed(jobId, {
-              error: err instanceof Error ? err.message : String(err),
-            })
-            .catch(() => {});
+          await this.persistWithRetry(
+            () =>
+              this.repo.markFailed(jobId, {
+                error: err instanceof Error ? err.message : String(err),
+              }),
+            "markFailed acquire"
+          );
         }
         throw err;
       }
 
       try {
-        await this.repo.markRunning(jobId).catch(() => {});
+        await this.persistWithRetry(() => this.repo.markRunning(jobId), "markRunning");
         const runner = executeFn ?? ((req: CodeValidationRequest) => this.runnerClient.execute(req));
         const response = await runner(request);
-        await this.repo
-          .markCompleted(jobId, response as unknown as Record<string, unknown>)
-          .catch(() => {});
+        await this.persistWithRetry(
+          () => this.repo.markCompleted(jobId, response as unknown as Record<string, unknown>),
+          "markCompleted"
+        );
         return response;
       } catch (err: unknown) {
         if (err instanceof RunnerBusyError) {
-          await this.repo
-            .markRejected(jobId, {
-              error: "RUNNER_BUSY",
-              testExecutionStatus: "UNAVAILABLE",
-              message: err.message,
-            })
-            .catch(() => {});
+          await this.persistWithRetry(
+            () =>
+              this.repo.markRejected(jobId, {
+                error: "RUNNER_BUSY",
+                testExecutionStatus: "UNAVAILABLE",
+                message: err.message,
+              }),
+            "markRejected remote RUNNER_BUSY"
+          );
         } else {
-          await this.repo
-            .markFailed(jobId, {
-              error: err instanceof Error ? err.message : String(err),
-            })
-            .catch(() => {});
+          await this.persistWithRetry(
+            () =>
+              this.repo.markFailed(jobId, {
+                error: err instanceof Error ? err.message : String(err),
+              }),
+            "markFailed execution"
+          );
         }
         throw err;
       } finally {

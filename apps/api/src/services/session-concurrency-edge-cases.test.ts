@@ -323,10 +323,11 @@ describe("LOOP 10.0.4.2.1: Database Concurrency & Deadline Edge-Case Verificatio
       });
       expect(wsRes.statusCode).toBe(expectedWorkspaceStatus);
 
-      // 2. AI generate via query param
+      // 2. AI generate via query param (authenticated with candidateToken)
       const aiQueryRes = await app.inject({
         method: "POST",
         url: `/api/v1/answers/generate?sessionId=${sessionId}`,
+        headers: { Authorization: `Bearer ${candidateToken}` },
         payload: {
           task: "debug",
           question: "How do I fix this comparator?",

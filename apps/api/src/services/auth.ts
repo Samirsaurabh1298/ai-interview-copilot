@@ -9,6 +9,7 @@ import type {
   CandidateTokenRequest,
 } from "@ai-copilot/contracts";
 import type { OrganizationService } from "./organization.js";
+import type { MagicLinkRepository } from "../repositories/magic-link.repo.js";
 
 export class AuthenticationError extends Error {
   constructor(message = "Authentication required") {
@@ -63,9 +64,14 @@ export class AuthService {
 
   constructor(
     secretString: string,
-    private readonly orgService?: OrganizationService
+    private readonly orgService?: OrganizationService,
+    private magicLinkRepo?: MagicLinkRepository
   ) {
     this.secret = Buffer.from(secretString, "utf8");
+  }
+
+  public setMagicLinkRepository(repo: MagicLinkRepository): void {
+    this.magicLinkRepo = repo;
   }
 
   public createMemberToken(
@@ -75,6 +81,7 @@ export class AuthService {
     const now = Math.floor(Date.now() / 1000);
     const exp = now + expiresInSeconds;
     const tokenVersion = member.tokenVersion ?? 1;
+    const jti = `tok_${crypto.randomUUID()}`;
 
     const payload: TokenPayload = {
       sub: member.userId,
@@ -83,6 +90,7 @@ export class AuthService {
       role: member.role,
       email: member.email,
       tokenVersion,
+      jti,
       iat: now,
       exp,
     };
@@ -99,6 +107,7 @@ export class AuthService {
         role: member.role,
         email: member.email,
         tokenVersion,
+        jti,
       },
     };
   }
@@ -107,6 +116,7 @@ export class AuthService {
     const now = Math.floor(Date.now() / 1000);
     const validity = req.validitySeconds ?? 3600;
     const exp = now + validity;
+    const jti = `ctok_${crypto.randomUUID()}`;
 
     const payload: TokenPayload = {
       sub: req.candidateId,
@@ -114,6 +124,7 @@ export class AuthService {
       sessionId: req.sessionId,
       role: "candidate",
       email: req.candidateEmail,
+      jti,
       iat: now,
       exp,
     };
@@ -129,6 +140,7 @@ export class AuthService {
         sessionId: req.sessionId,
         role: "candidate",
         email: req.candidateEmail,
+        jti,
       },
     };
   }
@@ -175,6 +187,7 @@ export class AuthService {
       role: payload.role,
       email: payload.email,
       ...(payload.tokenVersion !== undefined ? { tokenVersion: payload.tokenVersion } : {}),
+      ...(payload.jti !== undefined ? { jti: payload.jti } : {}),
     };
   }
 
@@ -192,10 +205,19 @@ export class AuthService {
   }
 
   /**
-   * Verifies server-side JWT revocation by matching payload.tokenVersion against
-   * organization_members.token_version and member status in PostgreSQL/PGlite.
+   * Verifies server-side JWT revocation via revoked_tokens (jti) and
+   * organization_members.token_version + status in PostgreSQL/PGlite.
    */
   public async verifyTokenNotRevoked(context: AuthUserContext): Promise<void> {
+    if (context.jti && this.magicLinkRepo) {
+      const revoked = await this.magicLinkRepo.isJwtJtiRevoked(context.jti);
+      if (revoked) {
+        throw new TokenRevokedError(
+          "Authentication token has been revoked. Please sign in again."
+        );
+      }
+    }
+
     if (context.role === "candidate" || !context.memberId || !this.orgService) {
       return;
     }

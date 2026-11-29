@@ -9,6 +9,7 @@ export const AuthUserContextSchema = z.object({
   role: MembershipRoleSchema,
   email: z.string().email().optional(),
   tokenVersion: z.number().int().min(1).optional(),
+  jti: z.string().optional(),
 });
 export type AuthUserContext = z.infer<typeof AuthUserContextSchema>;
 
@@ -20,6 +21,7 @@ export const TokenPayloadSchema = z.object({
   role: MembershipRoleSchema,
   email: z.string().email().optional(),
   tokenVersion: z.number().int().min(1).optional(),
+  jti: z.string().optional(),
   iat: z.number(),
   exp: z.number(),
 });

@@ -1,21 +1,38 @@
 import type { FastifyInstance, FastifyPluginAsync } from "fastify";
 import {
+  AIRequestSchema,
+  CodeValidationRequestSchema,
   PracticeDifficultySchema,
   PracticeSubmissionRequestSchema,
   PracticeTrackSchema,
   ProgrammingLanguageSchema,
+  resolveTaskPolicyGuardrails,
 } from "@ai-copilot/contracts";
+import type { AIOrchestrationService } from "@ai-copilot/ai-core";
+import type { AppConfig } from "../config.js";
 import type { PracticeStudioService } from "../services/practice.js";
+import type { MagicLinkService } from "../services/magic-link.js";
+import {
+  RunAlreadyInProgressError,
+  RunnerBusyError,
+  type RunnerExecutionCoordinator,
+} from "../services/runner-coordinator.js";
 
 export interface PracticeRouteOptions {
   practiceService: PracticeStudioService;
+  runnerCoordinator?: RunnerExecutionCoordinator;
+  orchestrator?: AIOrchestrationService;
+  magicLinkService?: MagicLinkService;
+  config?: AppConfig;
 }
 
 export const practiceRoutes: FastifyPluginAsync<PracticeRouteOptions> = async (
   fastify: FastifyInstance,
   options: PracticeRouteOptions
 ) => {
-  const { practiceService } = options;
+  const { practiceService, runnerCoordinator, orchestrator, magicLinkService, config } = options;
+  const executionEnabled =
+    config?.RUNNER_EXECUTION_ENABLED ?? (process.env.NODE_ENV === "test");
 
   // List practice challenges (optionally filtered by track / difficulty / language)
   fastify.get("/challenges", async (request, reply) => {
@@ -80,5 +97,131 @@ export const practiceRoutes: FastifyPluginAsync<PracticeRouteOptions> = async (
     const feedback = practiceService.evaluatePracticeSubmission(parseResult.data);
     return reply.status(200).send({ feedback });
   });
-};
 
+  // Isolated Practice Studio sandbox validation (per-IP rate limited & execution-gate protected)
+  fastify.post("/validate", async (request, reply) => {
+    const parseResult = CodeValidationRequestSchema.safeParse(request.body);
+    if (!parseResult.success) {
+      return reply.status(400).send({
+        error: "Validation failed",
+        details: parseResult.error.format(),
+      });
+    }
+
+    if (!executionEnabled) {
+      return reply.status(403).send({
+        error: "RUNNER_EXECUTION_DISABLED",
+        testExecutionStatus: "NOT_RUN",
+        message:
+          "Untrusted candidate code execution is disabled pending verified isolated Linux gVisor worker deployment.",
+        securityGate: "RUNNER_EXECUTION_DISABLED",
+        canSubmit: true,
+      });
+    }
+
+    if (magicLinkService) {
+      const rate = await magicLinkService
+        .getRepo()
+        .incrementAndCheckRateLimit(`practice_validate:${request.ip || "local"}`, 30, 15 * 60);
+      if (!rate.allowed) {
+        return reply.status(429).send({
+          error: "RATE_LIMIT_EXCEEDED",
+          message: "Practice validation rate limit exceeded. Please wait before retrying.",
+        });
+      }
+    }
+
+    if (!runnerCoordinator) {
+      return reply.status(503).send({
+        error: "RUNNER_BUSY",
+        testExecutionStatus: "UNAVAILABLE",
+        message: "Practice runner coordinator is unavailable.",
+      });
+    }
+
+    try {
+      const result = await runnerCoordinator.executeValidation({
+        request: parseResult.data,
+        sessionId: `practice_ip:${request.ip || "local"}`,
+      });
+      return reply.status(200).send(result);
+    } catch (err: unknown) {
+      if (err instanceof RunAlreadyInProgressError || (err as { code?: string })?.code === "RUN_ALREADY_IN_PROGRESS") {
+        return reply.status(429).send({
+          error: "RUN_ALREADY_IN_PROGRESS",
+          message: "A practice test run is already in progress.",
+        });
+      }
+      if (err instanceof RunnerBusyError || (err as { code?: string })?.code === "RUNNER_BUSY") {
+        return reply.status(503).send({
+          error: "RUNNER_BUSY",
+          testExecutionStatus: "UNAVAILABLE",
+          message: "Code runner is currently saturated; please retry shortly.",
+        });
+      }
+      request.log.error({ err }, "Practice sandbox execution error");
+      return reply.status(500).send({
+        error: "SANDBOX_ERROR",
+        message: "Internal sandbox execution error.",
+      });
+    }
+  });
+
+  // Rate-limited, token-capped Practice Studio AI assistant (isolated from enterprise session budgets)
+  fastify.post("/assist", async (request, reply) => {
+    const parseResult = AIRequestSchema.safeParse(request.body);
+    if (!parseResult.success) {
+      return reply.status(400).send({
+        error: "Validation failed",
+        details: parseResult.error.format(),
+      });
+    }
+
+    if (!orchestrator) {
+      return reply.status(503).send({
+        error: "PROVIDER_UNAVAILABLE",
+        message: "AI orchestrator is unavailable.",
+      });
+    }
+
+    if (magicLinkService) {
+      const rate = await magicLinkService
+        .getRepo()
+        .incrementAndCheckRateLimit(`practice_assist:${request.ip || "local"}`, 25, 15 * 60);
+      if (!rate.allowed) {
+        return reply.status(429).send({
+          error: "RATE_LIMIT_EXCEEDED",
+          message: "Practice AI assistant rate limit exceeded. Please wait before retrying.",
+        });
+      }
+    }
+
+    const mode = parseResult.data.policyMode === "prohibited" ? "restricted_explainer" : (parseResult.data.policyMode ?? "full_copilot");
+    const guardrails = resolveTaskPolicyGuardrails(mode, {
+      maxCompletionTokens: 900,
+      reasoningEffort: "low",
+    });
+
+    try {
+      const response = await orchestrator.generateAnswer(
+        {
+          ...parseResult.data,
+          policyMode: mode,
+          maxCompletionTokens: guardrails.maxCompletionTokens,
+          reasoningEffort: guardrails.reasoningEffort,
+        },
+        {
+          maxCompletionTokens: guardrails.maxCompletionTokens,
+          reasoningEffort: guardrails.reasoningEffort,
+        }
+      );
+      return reply.status(200).send(response);
+    } catch (err: unknown) {
+      request.log.error({ err }, "Practice AI assist error");
+      return reply.status(502).send({
+        error: "AI_GENERATION_FAILED",
+        message: "Failed to generate practice AI assistance.",
+      });
+    }
+  });
+};

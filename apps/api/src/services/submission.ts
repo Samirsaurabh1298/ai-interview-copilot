@@ -138,7 +138,8 @@ export class SubmissionService {
     code: string,
     testCode: string,
     language: ProgrammingLanguage = "typescript",
-    files?: Record<string, string>
+    files?: Record<string, string>,
+    sessionId?: string
   ): Promise<{
     status: "SUCCESS" | "FAILURE" | "NOT_RUN" | "UNAVAILABLE";
     statusReason?: string;
@@ -183,7 +184,10 @@ export class SubmissionService {
         memoryLimitMb: 128,
       };
       const result = this.runnerCoordinator
-        ? await this.runnerCoordinator.executeValidation({ request: validationPayload })
+        ? await this.runnerCoordinator.executeValidation({
+            request: validationPayload,
+            ...(sessionId ? { sessionId: `${sessionId}:submission` } : {}),
+          })
         : await codeRunnerClient.execute(validationPayload);
       const pCount = result.tests ? result.tests.filter((t) => t.passed).length : 0;
       const tCount = result.tests ? result.tests.length : 0;
@@ -436,7 +440,9 @@ export class SubmissionService {
             const taskSandbox = await this.executeSandboxSafely(
               codeToValidate,
               fullTestCode || template.verificationTestCode,
-              (taskDef.config.language || template.language || "typescript") as ProgrammingLanguage
+              (taskDef.config.language || template.language || "typescript") as ProgrammingLanguage,
+              undefined,
+              `${sessionId}:${tId}`
             );
             const pCount = taskSandbox.tests.filter((t) => t.passed).length;
             const tCount = taskSandbox.tests.length;
@@ -478,7 +484,8 @@ export class SubmissionService {
               repoCode,
               repoTests,
               repoLang,
-              rawTaskSub.finalFiles
+              rawTaskSub.finalFiles,
+              `${sessionId}:${tId}`
             );
             const pCount = taskSandbox.tests.filter((t) => t.passed).length;
             const tCount = taskSandbox.tests.length;
@@ -543,7 +550,8 @@ export class SubmissionService {
       effectiveCode,
       template.verificationTestCode,
       template.language || "typescript",
-      multiFileChanges
+      multiFileChanges,
+      sessionId
     );
 
     const passedCount = sandboxResult.passedCount;

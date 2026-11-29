@@ -5,6 +5,7 @@ import { loadConfig } from "./config.js";
 
 describe("API Integration Tests", () => {
   let app: FastifyInstance;
+  let memberToken: string;
 
   beforeAll(async () => {
     const config = loadConfig();
@@ -12,6 +13,24 @@ describe("API Integration Tests", () => {
     config.DEFAULT_AI_PROVIDER = "mock";
     app = await buildApp(config);
     await app.ready();
+
+    const orgRes = await app.inject({
+      method: "POST",
+      url: "/api/v1/organizations",
+      payload: {
+        name: "Integration Test Org",
+        slug: "app-test-org-" + Date.now(),
+        ownerEmail: "app-owner@test.local",
+        ownerName: "App Owner",
+      },
+    });
+    const orgId = JSON.parse(orgRes.body).organization.id;
+    const tokRes = await app.inject({
+      method: "POST",
+      url: "/api/v1/auth/token",
+      payload: { organizationId: orgId, email: "app-owner@test.local" },
+    });
+    memberToken = JSON.parse(tokRes.body).token;
   });
 
   afterAll(async () => {
@@ -42,9 +61,17 @@ describe("API Integration Tests", () => {
   });
 
   it("generates a structured answer on POST /api/v1/answers/generate", async () => {
+    const sessionId = "sess_basic_answer_" + Date.now();
+    await app.inject({
+      method: "POST",
+      url: "/api/v1/assessment/session",
+      payload: { sessionId, policy: { maxBudgetUsd: 0.25 } },
+    });
+
     const res = await app.inject({
       method: "POST",
-      url: "/api/v1/answers/generate",
+      url: `/api/v1/answers/generate?sessionId=${sessionId}`,
+      headers: { authorization: `Bearer ${memberToken}` },
       payload: {
         task: "debug",
         question: "Off-by-one error in binary search loop",
@@ -65,6 +92,7 @@ describe("API Integration Tests", () => {
     const res = await app.inject({
       method: "POST",
       url: "/api/v1/answers/generate",
+      headers: { authorization: `Bearer ${memberToken}` },
       payload: {
         task: "unsupported-task-type",
       },
@@ -135,6 +163,7 @@ describe("API Integration Tests", () => {
       app.inject({
         method: "POST",
         url: `/api/v1/answers/generate?sessionId=${sessionId}&model=gpt-4o`,
+        headers: { authorization: `Bearer ${memberToken}` },
         payload: {
           task: "debug",
           question: "Concurrent test query",
@@ -189,6 +218,7 @@ describe("API Integration Tests", () => {
     const res = await app.inject({
       method: "POST",
       url: `/api/v1/answers/generate?sessionId=${sessionId}`,
+      headers: { authorization: `Bearer ${memberToken}` },
       payload: {
         task: "debug",
         question: "Expired session query",
@@ -219,6 +249,7 @@ describe("API Integration Tests", () => {
     const res = await app.inject({
       method: "POST",
       url: `/api/v1/answers/generate?sessionId=${sessionId}&provider=non_existent_provider`,
+      headers: { authorization: `Bearer ${memberToken}` },
       payload: {
         task: "debug",
         question: "Will fail",

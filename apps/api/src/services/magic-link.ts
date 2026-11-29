@@ -51,14 +51,31 @@ export class MagicLinkService {
    */
   public async requestMagicLink(
     email: string,
-    organizationId?: string
+    organizationId?: string,
+    clientIp?: string
   ): Promise<MagicLinkResult> {
     const normalizedEmail = email.toLowerCase().trim();
+    const normalizedIp = (clientIp || "local").trim();
 
     // Ensure pending async member/org writes are committed before DB queries
     await this.orgService.flush();
 
-    // 1. Database-Backed Rate Limiting Check (5 requests / 15-minute window)
+    // 1. Dual Database-Backed Rate Limiting (per-IP spray cap + per-(email, IP) throttle)
+    if (clientIp) {
+      const ipRateStatus = await this.repo.incrementAndCheckRateLimit(
+        `magic_link_ip:${normalizedIp}`,
+        20,
+        this.windowSeconds
+      );
+      if (!ipRateStatus.allowed) {
+        throw new MagicLinkError(
+          "RATE_LIMIT_EXCEEDED",
+          "Too many login link requests from this network. Please wait 15 minutes.",
+          429
+        );
+      }
+    }
+
     const rateKey = `magic_link:${normalizedEmail}`;
     const rateStatus = await this.repo.incrementAndCheckRateLimit(
       rateKey,
@@ -111,7 +128,7 @@ export class MagicLinkService {
       ttlSeconds: this.ttlSeconds,
     });
 
-    // Dispatch transactional magic link email
+    // Dispatch transactional magic link email asynchronously to avoid HTTP timing side-channel
     const baseUrl = this.baseUrl || process.env.APP_BASE_URL || "http://localhost:5173";
     const magicLinkUrl = `${baseUrl}/login?token=${token}`;
     const org =
@@ -119,17 +136,23 @@ export class MagicLinkService {
       (await this.orgRepo.findById(targetOrgId));
 
     if (this.emailService) {
-      await this.emailService
-        .sendMagicLink({
-          to: normalizedEmail,
-          recipientName: targetMember.name || normalizedEmail,
-          magicLinkUrl,
-          ...(org?.name ? { organizationName: org.name } : {}),
-          expiresInMinutes: Math.floor(this.ttlSeconds / 60),
-        })
-        .catch((err) => {
-          console.error("[MagicLinkService] Transactional email dispatch error:", err);
-        });
+      const emailSvc = this.emailService;
+      const recipientName = targetMember.name || normalizedEmail;
+      const orgName = org?.name;
+      const expiryMins = Math.floor(this.ttlSeconds / 60);
+      queueMicrotask(() => {
+        void emailSvc
+          .sendMagicLink({
+            to: normalizedEmail,
+            recipientName,
+            magicLinkUrl,
+            ...(orgName ? { organizationName: orgName } : {}),
+            expiresInMinutes: expiryMins,
+          })
+          .catch((err) => {
+            console.error("[MagicLinkService] Transactional email dispatch error:", err);
+          });
+      });
     }
 
     // 4. Secure Magic-Link Debugging (LOOP 10.0.1 Invariant 3)
@@ -198,6 +221,31 @@ export class MagicLinkService {
    */
   public async revokeAllMemberTokens(memberId: string): Promise<void> {
     await this.repo.revokeAllForMember(memberId);
+  }
+
+  public async checkVerifyRateLimit(clientIp?: string): Promise<void> {
+    const ip = (clientIp || "local").trim();
+    const rate = await this.repo.incrementAndCheckRateLimit(
+      `magic_link_verify:${ip}`,
+      15,
+      this.windowSeconds
+    );
+    if (!rate.allowed) {
+      throw new MagicLinkError(
+        "RATE_LIMIT_EXCEEDED",
+        "Too many token verification attempts. Please wait 15 minutes before retrying.",
+        429
+      );
+    }
+  }
+
+  public async revokeJwt(jti: string, expiresAt?: Date): Promise<void> {
+    const exp = expiresAt ?? new Date(Date.now() + 24 * 60 * 60 * 1000);
+    await this.repo.revokeJwtJti(jti, exp);
+  }
+
+  public getRepo(): MagicLinkRepository {
+    return this.repo;
   }
 
   private hashToken(token: string): string {

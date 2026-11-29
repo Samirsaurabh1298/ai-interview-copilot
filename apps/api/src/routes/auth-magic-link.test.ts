@@ -212,10 +212,31 @@ describe("LOOP 10: Production Magic Link Authentication & Runner Security Gate",
       const lockedApp = await buildApp(lockedConfig);
       await lockedApp.ready();
 
+      const orgRes = await lockedApp.inject({
+        method: "POST",
+        url: "/api/v1/organizations",
+        payload: {
+          name: "Locked Gate Org",
+          slug: "locked-gate-" + Date.now(),
+          ownerEmail: "locked@gate.test",
+          ownerName: "Locked Admin",
+        },
+      });
+      const lockedOrgId = orgRes.json().organization.id;
+      const lockedToken = (
+        await lockedApp.inject({
+          method: "POST",
+          url: "/api/v1/auth/token",
+          payload: { organizationId: lockedOrgId, email: "locked@gate.test" },
+        })
+      ).json().token;
+
       const res = await lockedApp.inject({
         method: "POST",
         url: "/api/v1/code/validate",
+        headers: { authorization: `Bearer ${lockedToken}` },
         payload: {
+          sessionId: "sess_locked_1",
           code: "function add(a, b) { return a + b; }",
           testCode: "test('add', () => {});",
           language: "typescript",
@@ -232,10 +253,20 @@ describe("LOOP 10: Production Magic Link Authentication & Runner Security Gate",
     });
 
     it("rejects empty code and empty files on /api/v1/code/validate (400) and enforces security gate for multi-file payloads", async () => {
+      const adminToken = (
+        await app.inject({
+          method: "POST",
+          url: "/api/v1/auth/token",
+          payload: { organizationId: testOrgId, email: "pilot-admin@acmepilot.com" },
+        })
+      ).json().token;
+
       const invalidRes = await app.inject({
         method: "POST",
         url: "/api/v1/code/validate",
+        headers: { authorization: `Bearer ${adminToken}` },
         payload: {
+          sessionId: "sess_invalid_1",
           language: "typescript",
           code: "",
           files: {},
@@ -252,10 +283,30 @@ describe("LOOP 10: Production Magic Link Authentication & Runner Security Gate",
       const lockedApp = await buildApp(lockedConfig);
       await lockedApp.ready();
 
+      const orgRes = await lockedApp.inject({
+        method: "POST",
+        url: "/api/v1/organizations",
+        payload: {
+          name: "Locked Gate Org 2",
+          slug: "locked-gate-2-" + Date.now(),
+          ownerEmail: "locked2@gate.test",
+          ownerName: "Locked Admin 2",
+        },
+      });
+      const lockedToken = (
+        await lockedApp.inject({
+          method: "POST",
+          url: "/api/v1/auth/token",
+          payload: { organizationId: orgRes.json().organization.id, email: "locked2@gate.test" },
+        })
+      ).json().token;
+
       const gatedMultiRes = await lockedApp.inject({
         method: "POST",
         url: "/api/v1/code/validate",
+        headers: { authorization: `Bearer ${lockedToken}` },
         payload: {
+          sessionId: "sess_locked_multi",
           language: "typescript",
           files: {
             "src/index.ts": "export const val = 42;",
@@ -271,10 +322,20 @@ describe("LOOP 10: Production Magic Link Authentication & Runner Security Gate",
     });
 
     it("executes multi-file virtual workspace via /api/v1/code/validate when test execution is enabled", async () => {
+      const adminToken = (
+        await app.inject({
+          method: "POST",
+          url: "/api/v1/auth/token",
+          payload: { organizationId: testOrgId, email: "pilot-admin@acmepilot.com" },
+        })
+      ).json().token;
+
       const res = await app.inject({
         method: "POST",
         url: "/api/v1/code/validate",
+        headers: { authorization: `Bearer ${adminToken}` },
         payload: {
+          sessionId: "sess_multi_enabled_" + Date.now(),
           language: "typescript",
           files: {
             "src/math.ts": "export function mul(a: number, b: number) { return a * b; }",

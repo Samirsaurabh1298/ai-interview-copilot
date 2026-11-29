@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -29,6 +30,9 @@ export async function executeCodeInSandbox(
     const lang = (request.language || "typescript").toLowerCase().trim();
     const hasFiles = Boolean(request.files && Object.keys(request.files).length > 0);
     const codeText = request.code ?? "";
+    const resultNonce = crypto.randomBytes(16).toString("hex");
+    const resultsStartMarker = `###RESULTS_${resultNonce}_START###`;
+    const resultsEndMarker = `###RESULTS_${resultNonce}_END###`;
     let materializedRelFiles: string[] = [];
 
     // Materialize multi-file virtual workspace before harness setup
@@ -99,11 +103,17 @@ if (typeof WebSocket !== "undefined") {
   globalThis.WebSocket = function() { __blockedNetwork("WebSocket"); } as any;
 }
 
-// Neuter core network modules
+// Neuter core network & DNS modules (default + named exports)
 try {
   const http = await import("node:http");
   (http.default as any).request = () => __blockedNetwork("http.request");
   (http.default as any).get = () => __blockedNetwork("http.get");
+} catch {}
+
+try {
+  const http2 = await import("node:http2");
+  (http2.default as any).connect = () => __blockedNetwork("http2.connect");
+  (http2.default as any).createServer = () => __blockedNetwork("http2.createServer");
 } catch {}
 
 try {
@@ -120,8 +130,24 @@ try {
 } catch {}
 
 try {
+  const tls = await import("node:tls");
+  (tls.default as any).connect = () => __blockedNetwork("tls.connect");
+  (tls.default as any).TLSSocket.prototype.connect = function() { __blockedNetwork("tls.TLSSocket.connect"); };
+} catch {}
+
+try {
   const dgram = await import("node:dgram");
   (dgram.default as any).createSocket = () => __blockedNetwork("dgram.createSocket");
+} catch {}
+
+try {
+  const dns = await import("node:dns");
+  (dns.default as any).lookup = () => __blockedNetwork("dns.lookup");
+  (dns.default as any).resolve = () => __blockedNetwork("dns.resolve");
+  if ((dns.default as any).promises) {
+    (dns.default as any).promises.lookup = () => __blockedNetwork("dns.promises.lookup");
+    (dns.default as any).promises.resolve = () => __blockedNetwork("dns.promises.resolve");
+  }
 } catch {}
 
 // Prevent candidate code from hijacking process.exit before test suite finishes
@@ -140,24 +166,22 @@ function test(name: string, fn: () => void | Promise<void>) {
 }
 (globalThis as any).test = test;
 
-${
-  testEntryRelFile
-    ? `// Multi-file workspace module mode: tests imported dynamically after security traps`
-    : `// === Candidate Code ===
+${testEntryRelFile
+          ? `// Multi-file workspace module mode: tests imported dynamically after security traps`
+          : `// === Candidate Code ===
 ${codeText}
 
 // === Test Suite ===
 ${request.testCode}`
-}
+        }
 
 // === Test Execution Harness ===
 async function run() {
-  ${
-    testEntryRelFile
-      ? `const { pathToFileURL } = await import("node:url");
+  ${testEntryRelFile
+          ? `const { pathToFileURL } = await import("node:url");
   await import(pathToFileURL("__SANDBOX_TEST_ENTRY_PATH__").href);`
-      : ""
-  }
+          : ""
+        }
   const results: any[] = [];
   let allPassed = true;
   for (const t of __tests) {
@@ -175,7 +199,7 @@ async function run() {
       });
     }
   }
-  console.log("###RESULTS_START###" + JSON.stringify(results) + "###RESULTS_END###");
+  console.log(${JSON.stringify(resultsStartMarker)} + JSON.stringify(results) + ${JSON.stringify(resultsEndMarker)});
   __canExit = true;
   process.exit(allPassed && results.length > 0 ? 0 : 1);
 }
@@ -191,7 +215,7 @@ run().catch((err) => {
         materializedRelFiles,
         harnessCode,
         testEntryRelFile,
-        ...(testEntryRelFile ? { testCodeContent: request.testCode } : {}),
+        testCodeContent: testEntryRelFile ? request.testCode : undefined,
         language: lang as "typescript" | "javascript",
       });
 
@@ -213,7 +237,7 @@ run().catch((err) => {
       binary = process.execPath; // node
       args = [
         "--permission",
-        "--allow-fs-read=*",
+        `--allow-fs-read=${tmpDir}`,
         `--allow-fs-write=${tmpDir}`,
         "--disallow-code-generation-from-strings",
         "--no-addons",
@@ -260,12 +284,15 @@ class BlockedSecurityModule:
     def __getattr__(self, name):
         raise RuntimeError("SecurityException: Access to network or subprocess modules is prohibited in sandbox.")
 
-for mod in ["socket", "urllib", "urllib.request", "requests", "http", "http.client", "subprocess", "multiprocessing"]:
+for mod in ["_socket", "socket", "ssl", "urllib", "urllib.request", "requests", "http", "http.client", "http2", "subprocess", "multiprocessing"]:
     sys.modules[mod] = BlockedSecurityModule()
 
 try:
     os.system = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("SecurityException: Process execution is prohibited."))
     os.popen = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("SecurityException: Process execution is prohibited."))
+    for __exec_fn in ("execl", "execle", "execlp", "execlpe", "execv", "execve", "execvp", "execvpe", "spawnl", "spawnle", "spawnlp", "spawnlpe", "spawnv", "spawnve", "spawnvp", "spawnvpe", "fork", "forkpty"):
+        if hasattr(os, __exec_fn):
+            setattr(os, __exec_fn, lambda *a, **k: (_ for _ in ()).throw(RuntimeError("SecurityException: Process execution is prohibited.")))
 except Exception:
     pass
 
@@ -285,12 +312,11 @@ def test(name, fn):
 ${codeText}
 
 # === Test Suite ===
-${
-  pyTestEntryAbsPath
-    ? `with open(${JSON.stringify(pyTestEntryAbsPath)}, "r", encoding="utf-8") as __tf:
+${pyTestEntryAbsPath
+          ? `with open(${JSON.stringify(pyTestEntryAbsPath)}, "r", encoding="utf-8") as __tf:
     exec(compile(__tf.read(), ${JSON.stringify(pyTestEntryAbsPath)}, "exec"), globals())`
-    : request.testCode
-}
+          : request.testCode
+        }
 
 # === Test Execution Harness ===
 results = []
@@ -307,7 +333,7 @@ for name, fn in __tests:
         dur = round((time.perf_counter() - start) * 1000, 2)
         results.append({"name": name, "passed": False, "durationMs": dur, "error": str(e)})
 
-print("###RESULTS_START###" + json.dumps(results) + "###RESULTS_END###")
+print(${JSON.stringify(resultsStartMarker)} + json.dumps(results) + ${JSON.stringify(resultsEndMarker)})
 __can_exit = True
 sys.exit(0 if (all_passed and len(results) > 0) else 1)
 `;
@@ -341,9 +367,12 @@ sys.exit(0 if (all_passed and len(results) > 0) else 1)
 
     const durationMs = Date.now() - startTime;
 
-    // Parse structured test results from harness output
+    // Parse structured test results from cryptographic nonce-tagged harness output
     let tests: SingleTestResult[] = [];
-    const match = executionResult.stdout.match(/###RESULTS_START###(.*?)###RESULTS_END###/);
+    const escapedStart = resultsStartMarker.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const escapedEnd = resultsEndMarker.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const markerRegex = new RegExp(`${escapedStart}(.*?)${escapedEnd}`);
+    const match = executionResult.stdout.match(markerRegex);
     if (match && match[1]) {
       try {
         tests = JSON.parse(match[1]);
@@ -353,9 +382,7 @@ sys.exit(0 if (all_passed and len(results) > 0) else 1)
     }
 
     // Clean marker strings from stdout
-    const cleanedStdout = executionResult.stdout
-      .replace(/###RESULTS_START###.*?###RESULTS_END###/, "")
-      .trim();
+    const cleanedStdout = executionResult.stdout.replace(markerRegex, "").trim();
 
     const allTestsPassed = tests.length > 0 && tests.every((t) => t.passed);
 

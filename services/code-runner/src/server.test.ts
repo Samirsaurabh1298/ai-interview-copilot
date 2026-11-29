@@ -146,4 +146,19 @@ describe("Runner Server & Token Authentication (LOOP 9.1)", () => {
     });
     expect(res.statusCode).toBe(200);
   });
+
+  it("LOOP 12.0.3: fails closed on startup when allowUnauthenticated is false and no secret is configured", async () => {
+    const prevSecret = process.env.CODE_RUNNER_SECRET;
+    const prevAlt = process.env.CODE_RUNNER_AUTH_TOKEN;
+    delete process.env.CODE_RUNNER_SECRET;
+    delete process.env.CODE_RUNNER_AUTH_TOKEN;
+    try {
+      await expect(
+        buildRunnerServer({ allowUnauthenticated: false })
+      ).rejects.toThrow(/CODE_RUNNER_SECRET/i);
+    } finally {
+      if (prevSecret !== undefined) process.env.CODE_RUNNER_SECRET = prevSecret;
+      if (prevAlt !== undefined) process.env.CODE_RUNNER_AUTH_TOKEN = prevAlt;
+    }
+  });
 });

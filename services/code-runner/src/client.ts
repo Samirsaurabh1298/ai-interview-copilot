@@ -40,7 +40,8 @@ export class CodeRunnerClient {
       process.env.CODE_RUNNER_SECRET ||
       process.env.CODE_RUNNER_AUTH_TOKEN;
     this.timeoutMs = options?.timeoutMs || 20000;
-    this.allowLocalFallback = options?.allowLocalFallback ?? true;
+    this.allowLocalFallback =
+      options?.allowLocalFallback ?? (process.env.NODE_ENV === "test");
     this.ociProvider = new OciGvisorExecutionProvider();
     const maxConcurrent =
       options?.maxConcurrentJobs ??

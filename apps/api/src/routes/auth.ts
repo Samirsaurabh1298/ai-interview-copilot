@@ -31,7 +31,8 @@ export const authRoutes: FastifyPluginAsync<{
     try {
       const result = await magicLinkService.requestMagicLink(
         parse.data.email,
-        parse.data.organizationId
+        parse.data.organizationId,
+        request.ip
       );
       return reply.status(200).send(result);
     } catch (err: unknown) {
@@ -56,6 +57,7 @@ export const authRoutes: FastifyPluginAsync<{
     }
 
     try {
+      await magicLinkService.checkVerifyRateLimit(request.ip);
       const record = await magicLinkService.verifyAndConsumeToken(
         parse.data.token
       );
@@ -94,11 +96,15 @@ export const authRoutes: FastifyPluginAsync<{
 
     const { organizationId, email } = parse.data;
 
-    // Production Hardening: Persona switching without credentials is strictly disabled in production
-    if (process.env.NODE_ENV === "production" && !process.env.ALLOW_DEMO_LOGIN) {
+    // Production & Pilot Hardening: Persona switching without credentials is strictly disabled in production and pilot
+    const isProductionOrPilot =
+      process.env.NODE_ENV === "production" ||
+      process.env.APP_ENV === "pilot" ||
+      process.env.APP_ENV === "production";
+    if (isProductionOrPilot && !process.env.ALLOW_DEMO_LOGIN) {
       return reply.status(403).send({
         error: "DEMO_LOGIN_DISABLED_IN_PRODUCTION",
-        message: "Direct persona token generation without credentials is disabled in production environments.",
+        message: "Direct persona token generation without credentials is disabled in production and pilot environments.",
       });
     }
 
@@ -162,12 +168,15 @@ export const authRoutes: FastifyPluginAsync<{
     }
   );
 
-  // 6. Member Logout & Server-Side JWT + Magic Link Revocation (LOOP 12.0.1)
+  // 6. Member & Candidate Logout + Server-Side JWT + Magic Link Revocation (LOOP 12.0.1 / 12.0.3)
   fastify.post(
     "/logout",
     { preHandler: [authService.requireAuth()] },
     async (request, reply) => {
       const auth = (request as any).auth;
+      if (auth.jti) {
+        await magicLinkService.revokeJwt(auth.jti);
+      }
       if (auth.memberId) {
         await magicLinkService.revokeAllMemberTokens(auth.memberId);
         await orgService.incrementMemberTokenVersion(auth.memberId);

@@ -20,6 +20,7 @@ import { versionsRoutes } from "./routes/versions.js";
 import { invitationsRoutes } from "./routes/invitations.js";
 import { sessionsRoutes } from "./routes/sessions.js";
 import { sessionEventsRoutes } from "./routes/session-events.js";
+import { replayRoutes } from "./routes/replay.js";
 import { calibrationRoutes } from "./routes/calibration.js";
 import { reportsRoutes } from "./routes/reports.js";
 import { webhooksRoutes } from "./routes/webhooks.js";
@@ -37,6 +38,7 @@ import { AssessmentVersioningService } from "./services/versioning.js";
 import { CandidateInvitationService } from "./services/invitation.js";
 import { AssessmentSessionService } from "./services/session.js";
 import { SessionEventsService } from "./services/session-events.js";
+import { SessionReplayService } from "./services/replay.js";
 import { SubmissionService } from "./services/submission.js";
 import { CalibrationService } from "./services/calibration.js";
 import { ReportService } from "./services/report.js";
@@ -229,11 +231,20 @@ export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
     config.APP_BASE_URL
   );
   const integrityService = new IntegrityService(eventsService, sessionService);
+  const replayService = new SessionReplayService(
+    sessionService,
+    eventsService,
+    submissionService,
+    templateService
+  );
   const magicLinkService = new MagicLinkService(orgService, emailService, config.APP_BASE_URL);
+  authService.setMagicLinkRepository(magicLinkService.getRepo());
   const runnerCoordinator = new RunnerExecutionCoordinator({
     maxConcurrentJobs: config.RUNNER_MAX_CONCURRENT_JOBS,
     queueTimeoutMs: config.RUNNER_QUEUE_TIMEOUT_MS,
+    allowLocalFallback: config.NODE_ENV === "test",
   });
+  await runnerCoordinator.reclaimStaleJobs().catch(() => {});
 
   submissionService.setInvitationService(invitationService);
   submissionService.setRunnerCoordinator(runnerCoordinator);
@@ -350,6 +361,13 @@ export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
     authService,
   });
 
+  await app.register(replayRoutes, {
+    prefix: "/api/v1/sessions",
+    replayService,
+    sessionService,
+    authService,
+  });
+
   await app.register(calibrationRoutes, {
     prefix: "/api/v1/sessions",
     calibrationService,
@@ -386,6 +404,10 @@ export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
   await app.register(practiceRoutes, {
     prefix: "/api/v1/practice",
     practiceService,
+    runnerCoordinator,
+    orchestrator,
+    magicLinkService,
+    config,
   });
 
   await app.register(captureRoutes, {
@@ -401,6 +423,7 @@ export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
     sessionService,
     templateService,
     authService,
+    config,
   });
 
   await app.register(providersRoutes, {
@@ -424,6 +447,7 @@ export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
     prefix: "/api/v1/code",
     config,
     authService,
+    sessionService,
     runnerCoordinator,
   });
 

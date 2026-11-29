@@ -54,6 +54,7 @@ import {
 } from "lucide-react";
 import { ApiClient } from "../services/apiClient.js";
 import { CompanyAssessmentStudio } from "./CompanyAssessmentStudio.js";
+import { SessionReplayPlayer } from "./SessionReplayPlayer.js";
 import type {
   Organization,
   OrganizationMember,
@@ -67,6 +68,7 @@ import type {
   MembershipRole,
   AssessmentSession,
   SessionEvent,
+  SessionReplayTimeline,
   SubmissionArtifact,
   ReviewerEvaluation,
   CalibrationConsensus,
@@ -208,8 +210,12 @@ export const CompanyDashboard: React.FC<CompanyDashboardProps> = ({
   const [sessions, setSessions] = useState<AssessmentSession[]>([]);
   const [selectedSessionForAudit, setSelectedSessionForAudit] = useState<AssessmentSession | null>(null);
   const [sessionEvents, setSessionEvents] = useState<SessionEvent[]>([]);
+  const [sessionReplay, setSessionReplay] = useState<SessionReplayTimeline | null>(null);
   const [auditSubTab, setAuditSubTab] = useState<"timeline" | "versions">("timeline");
+  const [auditInspectView, setAuditInspectView] = useState<"replay" | "events">("replay");
   const [isLoadingEvents, setIsLoadingEvents] = useState(false);
+  const [isLoadingReplay, setIsLoadingReplay] = useState(false);
+  const [replayError, setReplayError] = useState<string | null>(null);
   const [selectedSubmissionArtifact, setSelectedSubmissionArtifact] = useState<SubmissionArtifact | null>(null);
   const [isSubmissionModalOpen, setIsSubmissionModalOpen] = useState(false);
 
@@ -505,14 +511,32 @@ export const CompanyDashboard: React.FC<CompanyDashboardProps> = ({
 
   const handleSelectSessionForAudit = async (session: AssessmentSession) => {
     setSelectedSessionForAudit(session);
+    setReplayError(null);
     try {
       setIsLoadingEvents(true);
-      const data = await ApiClient.getSessionEvents(session.id, activeJwtToken || undefined);
-      setSessionEvents(data.events);
-    } catch {
-      setSessionEvents([]);
+      setIsLoadingReplay(true);
+      const [eventsResult, replayResult] = await Promise.allSettled([
+        ApiClient.getSessionEvents(session.id, activeJwtToken || undefined),
+        ApiClient.getSessionReplay(session.id, activeJwtToken || undefined),
+      ]);
+      if (eventsResult.status === "fulfilled") {
+        setSessionEvents(eventsResult.value.events);
+      } else {
+        setSessionEvents([]);
+      }
+      if (replayResult.status === "fulfilled") {
+        setSessionReplay(replayResult.value);
+      } else {
+        setSessionReplay(null);
+        setReplayError(
+          replayResult.reason instanceof Error
+            ? replayResult.reason.message
+            : "Failed to load session replay timeline"
+        );
+      }
     } finally {
       setIsLoadingEvents(false);
+      setIsLoadingReplay(false);
     }
   };
 
@@ -2124,8 +2148,58 @@ describe("useDebouncedFetch verification suite", () => {
                         </div>
                       )}
 
-                      {/* Event Timeline Cards */}
-                      {sessionEvents.length === 0 ? (
+                      {/* Inspection Mode Toggle: 90s Replay vs Raw Event Log */}
+                      {selectedSessionForAudit && (
+                        <div className="flex items-center justify-between gap-3">
+                          <div
+                            role="tablist"
+                            aria-label="Session audit view mode"
+                            className="inline-flex items-center p-1 rounded-xl bg-slate-100 dark:bg-gray-800/80 border border-slate-200 dark:border-gray-700 text-xs font-semibold"
+                          >
+                            <button
+                              type="button"
+                              role="tab"
+                              aria-selected={auditInspectView === "replay"}
+                              onClick={() => setAuditInspectView("replay")}
+                              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition-all ${
+                                auditInspectView === "replay"
+                                  ? "bg-white text-indigo-700 shadow-xs dark:bg-gray-900 dark:text-indigo-300"
+                                  : "text-slate-600 hover:text-slate-900 dark:text-gray-300 dark:hover:text-white"
+                              }`}
+                            >
+                              <Play className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>90s Synchronized Replay</span>
+                            </button>
+                            <button
+                              type="button"
+                              role="tab"
+                              aria-selected={auditInspectView === "events"}
+                              onClick={() => setAuditInspectView("events")}
+                              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition-all ${
+                                auditInspectView === "events"
+                                  ? "bg-white text-indigo-700 shadow-xs dark:bg-gray-900 dark:text-indigo-300"
+                                  : "text-slate-600 hover:text-slate-900 dark:text-gray-300 dark:hover:text-white"
+                              }`}
+                            >
+                              <Activity className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>Raw Event Stream ({sessionEvents.length})</span>
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {auditInspectView === "replay" ? (
+                        <SessionReplayPlayer
+                          timeline={sessionReplay}
+                          isLoading={isLoadingReplay}
+                          error={replayError}
+                          onReload={() =>
+                            selectedSessionForAudit &&
+                            handleSelectSessionForAudit(selectedSessionForAudit)
+                          }
+                        />
+                      ) : /* Event Timeline Cards */
+                      sessionEvents.length === 0 ? (
                         <div className="p-8 border border-dashed border-slate-300 dark:border-gray-700 rounded-2xl text-center space-y-2">
                           <Activity className="w-8 h-8 text-slate-400 mx-auto" />
                           <p className="text-xs font-semibold text-slate-700 dark:text-gray-300">

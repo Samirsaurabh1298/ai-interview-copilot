@@ -32,6 +32,7 @@ import type {
   IngestEventsResponse,
   GetSessionEventsResponse,
   SessionEvent,
+  SessionReplayTimeline,
   SubmissionArtifact,
   SubmitAssessmentResponse,
   GetSubmissionResponse,
@@ -98,7 +99,8 @@ export class ApiClient {
     request: AIRequest,
     providerId?: string,
     sessionId?: string,
-    taskId?: string
+    taskId?: string,
+    token?: string
   ): Promise<AIResponse> {
     const params = new URLSearchParams();
     if (providerId) params.append("provider", providerId);
@@ -108,9 +110,14 @@ export class ApiClient {
     const queryString = params.toString() ? `?${params.toString()}` : "";
     const url = `${API_BASE_URL}/answers/generate${queryString}`;
 
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (token) {
+      headers["Authorization"] = `Bearer ${token}`;
+    }
+
     const res = await fetch(url, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers,
       body: JSON.stringify(request),
     });
 
@@ -127,10 +134,8 @@ export class ApiClient {
     return (await res.json()) as AIResponse;
   }
 
-  public static async validateCode(
-    request: CodeValidationRequest
-  ): Promise<CodeValidationResponse> {
-    const res = await fetch(`${API_BASE_URL}/code/validate`, {
+  public static async generatePracticeAnswer(request: AIRequest): Promise<AIResponse> {
+    const res = await fetch(`${API_BASE_URL}/practice/assist`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(request),
@@ -142,7 +147,57 @@ export class ApiClient {
         error?: string;
       };
       throw new Error(
+        errorData.message || errorData.error || `Practice AI assist failed: ${res.statusText}`
+      );
+    }
+
+    return (await res.json()) as AIResponse;
+  }
+
+  public static async validateCode(
+    request: CodeValidationRequest,
+    token?: string
+  ): Promise<CodeValidationResponse> {
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (token) {
+      headers["Authorization"] = `Bearer ${token}`;
+    }
+
+    const res = await fetch(`${API_BASE_URL}/code/validate`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(request),
+    });
+
+    if (!res.ok) {
+      const errorData = (await res.json().catch(() => ({}))) as {
+        message?: string;
+        error?: string;
+      };
+      throw new Error(
         errorData.message || errorData.error || `Validation failed: ${res.statusText}`
+      );
+    }
+
+    return (await res.json()) as CodeValidationResponse;
+  }
+
+  public static async validatePracticeCode(
+    request: CodeValidationRequest
+  ): Promise<CodeValidationResponse> {
+    const res = await fetch(`${API_BASE_URL}/practice/validate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(request),
+    });
+
+    if (!res.ok) {
+      const errorData = (await res.json().catch(() => ({}))) as {
+        message?: string;
+        error?: string;
+      };
+      throw new Error(
+        errorData.message || errorData.error || `Practice validation failed: ${res.statusText}`
       );
     }
 
@@ -561,6 +616,26 @@ export class ApiClient {
       throw new Error(err.message || err.error || "Failed to fetch session events");
     }
     return (await res.json()) as GetSessionEventsResponse;
+  }
+
+  public static async getSessionReplay(
+    sessionId: string,
+    token?: string
+  ): Promise<SessionReplayTimeline> {
+    const headers: Record<string, string> = {};
+    if (token) headers["Authorization"] = `Bearer ${token}`;
+
+    const res = await fetch(`${API_BASE_URL}/sessions/${sessionId}/replay`, {
+      headers,
+    });
+    if (!res.ok) {
+      const err = (await res.json().catch(() => ({}))) as {
+        message?: string;
+        error?: string;
+      };
+      throw new Error(err.message || err.error || "Failed to fetch session replay timeline");
+    }
+    return (await res.json()) as SessionReplayTimeline;
   }
 
   public static async submitAssessment(

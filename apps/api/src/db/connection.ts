@@ -95,7 +95,7 @@ export async function initDatabase(databaseUrl?: string): Promise<AppDatabase> {
  * Auto-initializes if not yet started.
  */
 export async function getDb(): Promise<AppDatabase> {
-  if (!dbInstance) {
+  if (!dbInstance || !schemaInitialized) {
     return await initDatabase();
   }
   return dbInstance;
@@ -133,7 +133,11 @@ async function ensureSchema(db: AppDatabase): Promise<void> {
     );
 
     CREATE INDEX IF NOT EXISTS idx_org_members_org_role ON organization_members (organization_id, role);
-    CREATE UNIQUE INDEX IF NOT EXISTS uniq_org_members_org_email ON organization_members (organization_id, email);
+    CREATE INDEX IF NOT EXISTS idx_org_members_email_status ON organization_members (email, status);
+    DROP INDEX IF EXISTS uniq_org_members_org_email;
+    CREATE UNIQUE INDEX IF NOT EXISTS uniq_org_members_org_email
+      ON organization_members (organization_id, email)
+      WHERE status <> 'removed';
     CREATE UNIQUE INDEX IF NOT EXISTS uniq_org_members_org_user ON organization_members (organization_id, user_id);
 
     CREATE TABLE IF NOT EXISTS assessment_templates (
@@ -383,6 +387,7 @@ async function ensureSchema(db: AppDatabase): Promise<void> {
     );
 
     CREATE INDEX IF NOT EXISTS idx_magic_link_tokens_member ON magic_link_tokens (member_id);
+    CREATE INDEX IF NOT EXISTS idx_magic_link_tokens_org ON magic_link_tokens (org_id);
     CREATE INDEX IF NOT EXISTS idx_magic_link_tokens_expires ON magic_link_tokens (expires_at);
 
     CREATE TABLE IF NOT EXISTS auth_rate_limits (
@@ -406,11 +411,20 @@ async function ensureSchema(db: AppDatabase): Promise<void> {
     );
 
     CREATE INDEX IF NOT EXISTS idx_runner_jobs_session_status ON runner_execution_jobs (session_id, status);
+    CREATE INDEX IF NOT EXISTS idx_runner_jobs_session_created ON runner_execution_jobs (session_id, created_at);
     CREATE INDEX IF NOT EXISTS idx_runner_jobs_org ON runner_execution_jobs (org_id);
     CREATE INDEX IF NOT EXISTS idx_runner_jobs_created ON runner_execution_jobs (created_at);
     CREATE UNIQUE INDEX IF NOT EXISTS uniq_runner_active_session
       ON runner_execution_jobs (session_id)
       WHERE session_id IS NOT NULL AND status IN ('QUEUED', 'RUNNING');
+
+    CREATE TABLE IF NOT EXISTS revoked_tokens (
+      jti VARCHAR(128) PRIMARY KEY,
+      expires_at TIMESTAMPTZ NOT NULL,
+      revoked_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_revoked_tokens_expires ON revoked_tokens (expires_at);
   `;
 
   if (pgliteInstance) {
@@ -442,6 +456,7 @@ export async function verifyProductionSchema(db: AppDatabase): Promise<void> {
     "magic_link_tokens",
     "auth_rate_limits",
     "runner_execution_jobs",
+    "revoked_tokens",
   ];
 
   const tablesResult = await db.execute(
@@ -457,12 +472,53 @@ export async function verifyProductionSchema(db: AppDatabase): Promise<void> {
     );
   }
 
-  const colResult = await db.execute(
-    sql`SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'organization_members' AND column_name = 'token_version'`
+  const requiredColumns: Array<[string, string]> = [
+    ["organization_members", "token_version"],
+    ["assessment_templates", "tasks"],
+    ["assessment_templates", "attempt_duration_minutes"],
+    ["assessment_templates", "submission_deadline_days"],
+    ["assessment_sessions", "state_version"],
+    ["assessment_sessions", "finalizing_at"],
+    ["assessment_sessions", "finalizing_by"],
+    ["assessment_sessions", "last_persisted_revision"],
+    ["submission_artifacts", "server_acknowledged_revision"],
+    ["submission_artifacts", "finalized_by"],
+    ["submission_artifacts", "multi_file_changes"],
+    ["submission_artifacts", "defense_responses"],
+  ];
+
+  const colsResult = await db.execute(
+    sql`SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = 'public'`
   );
-  if (colResult.rows.length === 0) {
+  const existingCols = new Set(
+    (colsResult.rows as Array<{ table_name?: string; column_name?: string }>).map(
+      (r) => `${r.table_name}.${r.column_name}`
+    )
+  );
+  const missingCols = requiredColumns
+    .map(([t, c]) => `${t}.${c}`)
+    .filter((key) => !existingCols.has(key));
+  if (missingCols.length > 0) {
     throw new Error(
-      "Database schema migrations have not been applied (missing column 'organization_members.token_version'). Run Drizzle migrations before starting the API server."
+      `Database schema migrations have not been applied (missing columns: ${missingCols.join(", ")}). Run Drizzle migrations before starting the API server.`
+    );
+  }
+
+  const requiredIndexes = [
+    "uniq_runner_active_session",
+    "uniq_session_mutation",
+    "uniq_org_members_org_email",
+  ];
+  const idxResult = await db.execute(
+    sql`SELECT indexname FROM pg_indexes WHERE schemaname = 'public'`
+  );
+  const existingIdx = new Set(
+    (idxResult.rows as Array<{ indexname?: string }>).map((r) => r.indexname)
+  );
+  const missingIdx = requiredIndexes.filter((idx) => !existingIdx.has(idx));
+  if (missingIdx.length > 0) {
+    throw new Error(
+      `Database schema migrations are incomplete (missing indexes: ${missingIdx.join(", ")}). Run Drizzle migrations before starting the API server.`
     );
   }
 }

@@ -198,7 +198,7 @@ describe("Candidate Practice Studio Routes (Task 21)", () => {
     // 1. Starter multi-file workspace fails assertions cleanly
     const starterValRes = await app.inject({
       method: "POST",
-      url: "/api/v1/code/validate",
+      url: "/api/v1/practice/validate",
       payload: {
         language: "typescript",
         code: "",
@@ -246,7 +246,7 @@ export function processCheckout(order: CheckoutOrder): CheckoutResult {
 
     const fixedValRes = await app.inject({
       method: "POST",
-      url: "/api/v1/code/validate",
+      url: "/api/v1/practice/validate",
       payload: {
         language: "typescript",
         code: "",

@@ -1,6 +1,6 @@
 import { and, eq, gt, isNull, sql } from "drizzle-orm";
 import { getDb, type AppDatabase } from "../db/connection.js";
-import { authRateLimits, magicLinkTokens } from "../db/schema.js";
+import { authRateLimits, magicLinkTokens, revokedTokens } from "../db/schema.js";
 
 export interface MagicLinkRecord {
   tokenHash: string;
@@ -19,7 +19,7 @@ export type ConsumeMagicLinkResult =
   | { status: "expired" };
 
 export class MagicLinkRepository {
-  constructor(private dbProvider: () => Promise<AppDatabase> = getDb) {}
+  constructor(private dbProvider: () => Promise<AppDatabase> = getDb) { }
 
   public async createToken(params: {
     tokenHash: string;
@@ -138,6 +138,28 @@ export class MagicLinkRepository {
       requestCount: row.requestCount,
       windowStart: new Date(row.windowStart),
     };
+  }
+
+  public async revokeJwtJti(jti: string, expiresAt: Date): Promise<void> {
+    const db = await this.dbProvider();
+    await db
+      .insert(revokedTokens)
+      .values({
+        jti,
+        expiresAt,
+        revokedAt: sql`clock_timestamp()`,
+      })
+      .onConflictDoNothing();
+  }
+
+  public async isJwtJtiRevoked(jti: string): Promise<boolean> {
+    const db = await this.dbProvider();
+    const rows = await db
+      .select({ jti: revokedTokens.jti })
+      .from(revokedTokens)
+      .where(eq(revokedTokens.jti, jti))
+      .limit(1);
+    return rows.length > 0;
   }
 
   private mapRecord(row: typeof magicLinkTokens.$inferSelect): MagicLinkRecord {

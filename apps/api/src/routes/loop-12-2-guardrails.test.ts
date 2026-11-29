@@ -7,6 +7,7 @@ import { RunnerJobRepository } from "../repositories/runner-job.repo.js";
 
 describe("LOOP 12.0.2: Runner Bounded Queue, Budget Guardrails & TypeScript Ergonomics", () => {
   let app: FastifyInstance;
+  let memberToken: string;
 
   beforeAll(async () => {
     const config = loadConfig();
@@ -16,6 +17,26 @@ describe("LOOP 12.0.2: Runner Bounded Queue, Budget Guardrails & TypeScript Ergo
     config.RUNNER_QUEUE_TIMEOUT_MS = 5000;
     app = await buildApp(config);
     await app.ready();
+
+    const orgRes = await app.inject({
+      method: "POST",
+      url: "/api/v1/organizations",
+      payload: {
+        name: "Loop 12.2 Org",
+        slug: "loop122-org-" + Date.now(),
+        ownerEmail: "loop122@test.local",
+        ownerName: "Loop 122 Owner",
+      },
+    });
+    const tokRes = await app.inject({
+      method: "POST",
+      url: "/api/v1/auth/token",
+      payload: {
+        organizationId: orgRes.json().organization.id,
+        email: "loop122@test.local",
+      },
+    });
+    memberToken = tokRes.json().token;
   });
 
   afterAll(async () => {
@@ -52,11 +73,13 @@ test("worker completes cleanly", () => {
       app.inject({
         method: "POST",
         url: "/api/v1/code/validate",
+        headers: { authorization: `Bearer ${memberToken}` },
         payload: slowValidPayload,
       }),
       app.inject({
         method: "POST",
         url: "/api/v1/code/validate",
+        headers: { authorization: `Bearer ${memberToken}` },
         payload: slowValidPayload,
       }),
     ]);
@@ -81,6 +104,7 @@ test("worker completes cleanly", () => {
     const sequentialRes = await app.inject({
       method: "POST",
       url: "/api/v1/code/validate",
+      headers: { authorization: `Bearer ${memberToken}` },
       payload: {
         sessionId,
         language: "typescript",
@@ -124,11 +148,13 @@ function busyWait() {
         busyApp.inject({
           method: "POST",
           url: "/api/v1/code/validate",
+          headers: { authorization: `Bearer ${memberToken}` },
           payload: makeSlowPayload(`sess_cap_1_${Date.now()}`),
         }),
         busyApp.inject({
           method: "POST",
           url: "/api/v1/code/validate",
+          headers: { authorization: `Bearer ${memberToken}` },
           payload: makeSlowPayload(`sess_cap_2_${Date.now()}`),
         }),
       ]);
@@ -198,6 +224,7 @@ function busyWait() {
     const genOk = await app.inject({
       method: "POST",
       url: `/api/v1/answers/generate?sessionId=${tightSessionId}&provider=mock&model=openai/gpt-oss-120b`,
+      headers: { authorization: `Bearer ${memberToken}` },
       payload: {
         task: "debug",
         question: "Why does array sort mutate state?",
@@ -210,6 +237,7 @@ function busyWait() {
     const genBlocked = await app.inject({
       method: "POST",
       url: `/api/v1/answers/generate?sessionId=${tightSessionId}&provider=mock&model=openai/gpt-oss-120b`,
+      headers: { authorization: `Bearer ${memberToken}` },
       payload: {
         task: "debug",
         question: "Second query exceeding remaining headroom",

@@ -54,7 +54,10 @@ export const organizationMembers = pgTable(
   },
   (table) => [
     index("idx_org_members_org_role").on(table.organizationId, table.role),
-    uniqueIndex("uniq_org_members_org_email").on(table.organizationId, table.email),
+    index("idx_org_members_email_status").on(table.email, table.status),
+    uniqueIndex("uniq_org_members_org_email")
+      .on(table.organizationId, table.email)
+      .where(sql`status <> 'removed'`),
     uniqueIndex("uniq_org_members_org_user").on(table.organizationId, table.userId),
   ]
 );
@@ -200,6 +203,7 @@ export const assessmentSessions = pgTable(
   (table) => [
     index("idx_sessions_org_status").on(table.organizationId, table.status),
     index("idx_sessions_candidate_email").on(table.candidateEmail),
+    index("idx_sessions_finalizing").on(table.status, table.finalizingAt),
   ]
 );
 
@@ -411,6 +415,7 @@ export const magicLinkTokens = pgTable(
   },
   (table) => [
     index("idx_magic_link_tokens_member").on(table.memberId),
+    index("idx_magic_link_tokens_org").on(table.orgId),
     index("idx_magic_link_tokens_expires").on(table.expiresAt),
   ]
 );
@@ -443,12 +448,26 @@ export const runnerExecutionJobs = pgTable(
   },
   (table) => [
     index("idx_runner_jobs_session_status").on(table.sessionId, table.status),
+    index("idx_runner_jobs_session_created").on(table.sessionId, table.createdAt),
     index("idx_runner_jobs_org").on(table.orgId),
     index("idx_runner_jobs_created").on(table.createdAt),
     uniqueIndex("uniq_runner_active_session")
       .on(table.sessionId)
       .where(sql`session_id IS NOT NULL AND status IN ('QUEUED', 'RUNNING')`),
   ]
+);
+
+// ==============================================================================
+// 17. Revoked JWT Tokens Table (LOOP 12.0.3 Immediate Candidate & Session Logout)
+// ==============================================================================
+export const revokedTokens = pgTable(
+  "revoked_tokens",
+  {
+    jti: varchar("jti", { length: 128 }).primaryKey(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index("idx_revoked_tokens_expires").on(table.expiresAt)]
 );
 
 

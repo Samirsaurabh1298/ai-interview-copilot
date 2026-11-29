@@ -1,4 +1,4 @@
-import { eq, and, sql, ne } from "drizzle-orm";
+import { eq, and, sql, ne, asc } from "drizzle-orm";
 import { getDb, type AppDatabase } from "../db/connection.js";
 import { organizations, organizationMembers } from "../db/schema.js";
 import type {
@@ -16,7 +16,7 @@ export interface MemberAuthState {
 }
 
 export class OrganizationRepository {
-  constructor(private dbProvider: () => Promise<AppDatabase> = getDb) {}
+  constructor(private dbProvider: () => Promise<AppDatabase> = getDb) { }
 
   public async create(
     org: Organization,
@@ -161,6 +161,7 @@ export class OrganizationRepository {
           eq(organizationMembers.status, "active")
         )
       )
+      .orderBy(asc(organizationMembers.createdAt), asc(organizationMembers.id))
       .limit(1);
 
     if (rows.length === 0 || !rows[0]) return null;

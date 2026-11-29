@@ -53,7 +53,7 @@ export const TestCasesView: React.FC<TestCasesViewProps> = ({
         : "javascript";
 
     try {
-      const result = await ApiClient.validateCode({
+      const result = await ApiClient.validatePracticeCode({
         language: effectiveLanguage,
         code: solutionCode,
         testCode: testCasesCode,

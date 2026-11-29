@@ -89,18 +89,23 @@ export function resolveTaskPolicyGuardrails(
   };
 }
 
-export const TaskAIPolicySchema = z.object({
-  enabled: z.boolean().default(false),
-  mode: TaskAIPolicyModeSchema.default("prohibited"),
-  allowedModel: z.string().default("gpt-4o-mini"),
-  maxBudgetUsd: z.number().min(0.01).max(5.0).default(0.15),
-  maxCompletionTokens: z.number().int().min(64).max(4096).optional(),
-  reasoningEffort: ReasoningEffortSchema.optional(),
-  candidateDisclosure: z
-    .string()
-    .default("AI assistance is configured by the hiring company for this specific task."),
-  disclosureNotice: z.string().optional(),
-});
+export const TaskAIPolicySchema = z
+  .object({
+    enabled: z.boolean().optional(),
+    mode: TaskAIPolicyModeSchema.default("prohibited"),
+    allowedModel: z.string().default("gpt-4o-mini"),
+    maxBudgetUsd: z.number().min(0.01).max(5.0).default(0.15),
+    maxCompletionTokens: z.number().int().min(64).max(4096).optional(),
+    reasoningEffort: ReasoningEffortSchema.optional(),
+    candidateDisclosure: z
+      .string()
+      .default("AI assistance is configured by the hiring company for this specific task."),
+    disclosureNotice: z.string().optional(),
+  })
+  .transform((val) => ({
+    ...val,
+    enabled: val.enabled ?? val.mode !== "prohibited",
+  }));
 export type TaskAIPolicy = z.infer<typeof TaskAIPolicySchema>;
 
 // ==============================================================================

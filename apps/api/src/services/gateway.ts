@@ -118,6 +118,10 @@ export class AIUsageGatewayService {
     }
   }
 
+  public hasSession(sessionId: string): boolean {
+    return this.sessionBudgets.has(sessionId);
+  }
+
   public reserveBudget(
     sessionId: string,
     model: string,
@@ -148,9 +152,10 @@ export class AIUsageGatewayService {
       }
     }
 
-    const rate = PROVIDER_RATE_CARDS[model] ?? PROVIDER_RATE_CARDS["gpt-4o-mini"] ?? {
-      inputPerMillionUsd: 0.15,
-      outputPerMillionUsd: 0.60,
+    // Fail-conservative pricing for unmapped/default model IDs ($2.50 in / $10.00 out per 1M tokens)
+    const rate = PROVIDER_RATE_CARDS[model] ?? {
+      inputPerMillionUsd: 2.5,
+      outputPerMillionUsd: 10.0,
     };
 
     let estimatedInput = 1000;
@@ -210,10 +215,10 @@ export class AIUsageGatewayService {
     session.reservedUsd = Math.max(0, session.reservedUsd - reservedAmount);
     session.activeReservations.delete(reservationId);
 
-    // Compute actual cost
+    // Compute actual cost (conservative fallback for unmapped models)
     const rate = PROVIDER_RATE_CARDS[model] ?? {
-      inputPerMillionUsd: 0.15,
-      outputPerMillionUsd: 0.60,
+      inputPerMillionUsd: 2.5,
+      outputPerMillionUsd: 10.0,
     };
     const billedOutputTokens = Math.max(0, outputTokens) + Math.max(0, extraReasoningTokens);
     const costUsd =

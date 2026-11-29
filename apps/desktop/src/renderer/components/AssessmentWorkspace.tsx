@@ -860,14 +860,18 @@ export const AssessmentWorkspace: React.FC<AssessmentWorkspaceProps> = ({
     setIsRunningTests(true);
     setActiveBottomTab("tests");
     try {
-      const result = await ApiClient.validateCode({
-        language: targetLanguage,
-        code: targetCode,
-        ...(filesPayload ? { files: filesPayload } : {}),
-        testCode: targetTests,
-        timeoutMs: 4000,
-        memoryLimitMb: 128,
-      });
+      const result = await ApiClient.validateCode(
+        {
+          sessionId,
+          language: targetLanguage,
+          code: targetCode,
+          ...(filesPayload ? { files: filesPayload } : {}),
+          testCode: targetTests,
+          timeoutMs: 4000,
+          memoryLimitMb: 128,
+        },
+        sessionData?.candidateToken
+      );
       setTestResult(result);
       performAutosave(targetCode, result.tests);
 
@@ -979,7 +983,8 @@ export const AssessmentWorkspace: React.FC<AssessmentWorkspaceProps> = ({
         },
         undefined,
         sessionId,
-        activeTask.id
+        activeTask.id,
+        sessionData?.candidateToken
       );
 
       const correctedCode = answer.code;
@@ -1063,7 +1068,8 @@ export const AssessmentWorkspace: React.FC<AssessmentWorkspaceProps> = ({
         },
         undefined,
         sessionId,
-        activeTask.id
+        activeTask.id,
+        sessionData?.candidateToken
       );
 
       const correctedCode = answer.code;
@@ -1123,14 +1129,18 @@ export const AssessmentWorkspace: React.FC<AssessmentWorkspaceProps> = ({
             (activeTask?.type === "repository_task"
               ? activeTask?.config?.targetLanguage
               : activeTask?.config?.language) || "typescript";
-          const val = await ApiClient.validateCode({
-            language: targetLanguage,
-            code,
-            ...(filesPayload ? { files: filesPayload } : {}),
-            testCode: activeTask?.config?.verificationTestCode || verificationTestCode,
-            timeoutMs: 4000,
-            memoryLimitMb: 128,
-          });
+          const val = await ApiClient.validateCode(
+            {
+              sessionId,
+              language: targetLanguage,
+              code,
+              ...(filesPayload ? { files: filesPayload } : {}),
+              testCode: activeTask?.config?.verificationTestCode || verificationTestCode,
+              timeoutMs: 4000,
+              memoryLimitMb: 128,
+            },
+            sessionData?.candidateToken
+          );
           tests = val.tests;
         } catch {
           // If execution is disabled or runner unreachable, proceed with empty test results for human review
