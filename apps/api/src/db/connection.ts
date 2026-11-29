@@ -391,6 +391,26 @@ async function ensureSchema(db: AppDatabase): Promise<void> {
       request_count INTEGER NOT NULL DEFAULT 1,
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+
+    -- LOOP 12.0.2 Bounded Runner Execution Jobs & Per-Session In-Flight Lock
+    CREATE TABLE IF NOT EXISTS runner_execution_jobs (
+      id VARCHAR(128) PRIMARY KEY,
+      session_id VARCHAR(128),
+      org_id VARCHAR(128),
+      status VARCHAR(20) NOT NULL,
+      payload_hash CHAR(64) NOT NULL,
+      result_json JSONB,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      started_at TIMESTAMPTZ,
+      completed_at TIMESTAMPTZ
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_runner_jobs_session_status ON runner_execution_jobs (session_id, status);
+    CREATE INDEX IF NOT EXISTS idx_runner_jobs_org ON runner_execution_jobs (org_id);
+    CREATE INDEX IF NOT EXISTS idx_runner_jobs_created ON runner_execution_jobs (created_at);
+    CREATE UNIQUE INDEX IF NOT EXISTS uniq_runner_active_session
+      ON runner_execution_jobs (session_id)
+      WHERE session_id IS NOT NULL AND status IN ('QUEUED', 'RUNNING');
   `;
 
   if (pgliteInstance) {
@@ -421,6 +441,7 @@ export async function verifyProductionSchema(db: AppDatabase): Promise<void> {
     "session_autosave_mutations",
     "magic_link_tokens",
     "auth_rate_limits",
+    "runner_execution_jobs",
   ];
 
   const tablesResult = await db.execute(

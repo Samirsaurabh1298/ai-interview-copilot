@@ -36,6 +36,8 @@ const EnvSchema = z.object({
   EMAIL_FROM: z.string().default("AI Interview Copilot <noreply@ai-copilot.local>"),
   RESEND_API_KEY: z.string().optional(),
   EXPIRY_SWEEP_INTERVAL_MS: z.coerce.number().default(5000),
+  RUNNER_MAX_CONCURRENT_JOBS: z.coerce.number().int().min(1).max(100).default(8),
+  RUNNER_QUEUE_TIMEOUT_MS: z.coerce.number().int().min(50).max(60000).default(5000),
 });
 
 export type AppConfig = z.infer<typeof EnvSchema>;

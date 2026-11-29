@@ -10,8 +10,10 @@ import type {
 import {
   materializeWorkspaceFiles,
   resolveSafeTestFilePath,
+  validateAndNormalizeRelativePath,
   WorkspaceValidationError,
 } from "./workspace-materializer.js";
+import { prepareTranspiledJsWorkspace } from "./ts-transpiler.js";
 
 export async function executeCodeInSandbox(
   request: CodeValidationRequest
@@ -27,11 +29,12 @@ export async function executeCodeInSandbox(
     const lang = (request.language || "typescript").toLowerCase().trim();
     const hasFiles = Boolean(request.files && Object.keys(request.files).length > 0);
     const codeText = request.code ?? "";
+    let materializedRelFiles: string[] = [];
 
     // Materialize multi-file virtual workspace before harness setup
     if (hasFiles && request.files) {
       try {
-        materializeWorkspaceFiles(tmpDir, request.files);
+        materializedRelFiles = materializeWorkspaceFiles(tmpDir, request.files);
       } catch (err: unknown) {
         if (err instanceof WorkspaceValidationError) {
           return {
@@ -51,20 +54,20 @@ export async function executeCodeInSandbox(
     }
 
     if (lang === "javascript" || lang === "typescript") {
-      // Use runner.ts with Node's native strip-types support to seamlessly execute both TS and JS
-      scriptPath = path.join(tmpDir, "runner.ts");
+      // Transpile TypeScript/ESM modules cleanly so enums, parameter properties, and extensionless imports work on Node 22
       const hasStaticImports =
         /^\s*import\s+/m.test(codeText) || /^\s*import\s+/m.test(request.testCode);
       const useModuleImportMode =
         hasFiles && (hasStaticImports || Boolean(request.entryTestFile) || codeText.trim().length === 0);
 
-      let testEntryAbsPath: string | null = null;
+      let testEntryRelFile: string | null = null;
       if (useModuleImportMode) {
         try {
-          testEntryAbsPath = resolveSafeTestFilePath(
-            tmpDir,
-            request.entryTestFile || "__sandbox_tests__.ts"
-          );
+          const candidateEntry = request.entryTestFile || "__sandbox_tests__.ts";
+          testEntryRelFile = validateAndNormalizeRelativePath(candidateEntry, {
+            allowReservedTestFile: true,
+          });
+          const testEntryAbsPath = resolveSafeTestFilePath(tmpDir, testEntryRelFile);
           fs.writeFileSync(testEntryAbsPath, request.testCode, "utf8");
         } catch (err: unknown) {
           if (err instanceof WorkspaceValidationError) {
@@ -138,7 +141,7 @@ function test(name: string, fn: () => void | Promise<void>) {
 (globalThis as any).test = test;
 
 ${
-  testEntryAbsPath
+  testEntryRelFile
     ? `// Multi-file workspace module mode: tests imported dynamically after security traps`
     : `// === Candidate Code ===
 ${codeText}
@@ -150,9 +153,9 @@ ${request.testCode}`
 // === Test Execution Harness ===
 async function run() {
   ${
-    testEntryAbsPath
+    testEntryRelFile
       ? `const { pathToFileURL } = await import("node:url");
-  await import(pathToFileURL(${JSON.stringify(testEntryAbsPath)}).href);`
+  await import(pathToFileURL("__SANDBOX_TEST_ENTRY_PATH__").href);`
       : ""
   }
   const results: any[] = [];
@@ -183,7 +186,30 @@ run().catch((err) => {
   process.exit(1);
 });
 `;
-      fs.writeFileSync(scriptPath, harnessCode, "utf8");
+      const transpileResult = prepareTranspiledJsWorkspace({
+        tmpDir,
+        materializedRelFiles,
+        harnessCode,
+        testEntryRelFile,
+        ...(testEntryRelFile ? { testCodeContent: request.testCode } : {}),
+        language: lang as "typescript" | "javascript",
+      });
+
+      if (!transpileResult.ok) {
+        return {
+          success: true,
+          passed: false,
+          exitCode: 1,
+          stdout: "",
+          stderr: transpileResult.diagnosticError ?? "TypeScript syntax compilation failed.",
+          durationMs: Date.now() - startTime,
+          tests: [],
+          sandboxed: true,
+          error: transpileResult.diagnosticError ?? "TypeScript syntax compilation failed.",
+        };
+      }
+
+      scriptPath = transpileResult.entryMjsPath;
       binary = process.execPath; // node
       args = [
         "--permission",
@@ -192,7 +218,6 @@ run().catch((err) => {
         "--disallow-code-generation-from-strings",
         "--no-addons",
         "--no-warnings",
-        "--experimental-strip-types",
         `--max-old-space-size=${request.memoryLimitMb || 64}`,
         scriptPath,
       ];

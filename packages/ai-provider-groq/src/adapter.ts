@@ -5,7 +5,7 @@ import type {
   ModelCapability,
   QuestionExtractionResponse,
 } from "@ai-copilot/contracts";
-import { InterviewAnswerSchema } from "@ai-copilot/contracts";
+import { InterviewAnswerSchema, resolveTaskPolicyGuardrails } from "@ai-copilot/contracts";
 import type { AIProvider } from "@ai-copilot/ai-core";
 import {
   AIProviderError,
@@ -172,6 +172,10 @@ export class GroqProvider implements AIProvider {
   public async generate(request: AIRequest, modelOverride?: string): Promise<AIResponse> {
     const model = modelOverride ?? this.defaultModel;
     const userPrompt = buildPromptForRequest(request);
+    const guardrails = resolveTaskPolicyGuardrails(request.policyMode ?? "full_copilot", {
+      maxCompletionTokens: request.maxCompletionTokens,
+      reasoningEffort: request.reasoningEffort,
+    });
 
     let messageContent: string | null | undefined;
     let completionUsage: OpenAI.Completions.CompletionUsage | undefined;
@@ -186,7 +190,8 @@ export class GroqProvider implements AIProvider {
         ],
         response_format: { type: "json_object" },
         temperature: request.policyMode === "flawed_junior" ? 0.5 : 0.1,
-        max_tokens: 2400,
+        max_completion_tokens: guardrails.maxCompletionTokens,
+        reasoning_effort: guardrails.reasoningEffort,
       });
 
       messageContent = completion.choices[0]?.message.content;
@@ -209,7 +214,8 @@ export class GroqProvider implements AIProvider {
             ],
             response_format: { type: "json_object" },
             temperature: request.policyMode === "flawed_junior" ? 0.5 : 0.1,
-            max_tokens: 2400,
+            max_completion_tokens: guardrails.maxCompletionTokens,
+            reasoning_effort: guardrails.reasoningEffort,
           });
 
           messageContent = fallbackCompletion.choices[0]?.message.content;
@@ -268,9 +274,16 @@ export class GroqProvider implements AIProvider {
 
     const inputTokens = completionUsage?.prompt_tokens;
     const outputTokens = completionUsage?.completion_tokens;
+    const reasoningTokens = (
+      completionUsage as
+        | { completion_tokens_details?: { reasoning_tokens?: number } }
+        | undefined
+    )?.completion_tokens_details?.reasoning_tokens;
+    const inputRate = usedModel === FALLBACK_GROQ_MODEL ? 0.2 : 0.1;
+    const outputRate = usedModel === FALLBACK_GROQ_MODEL ? 0.8 : 0.4;
     const estimatedCostUsd =
-      inputTokens && outputTokens
-        ? (inputTokens / 1_000_000) * 0.1 + (outputTokens / 1_000_000) * 0.4
+      inputTokens !== undefined && outputTokens !== undefined
+        ? (inputTokens / 1_000_000) * inputRate + (outputTokens / 1_000_000) * outputRate
         : undefined;
 
     return {
@@ -278,11 +291,12 @@ export class GroqProvider implements AIProvider {
       provider: this.id,
       model: usedModel,
       usage: {
-        inputTokens,
-        outputTokens,
-        estimatedCostUsd: estimatedCostUsd
-          ? Number(estimatedCostUsd.toFixed(5))
-          : undefined,
+        ...(inputTokens !== undefined ? { inputTokens } : {}),
+        ...(outputTokens !== undefined ? { outputTokens } : {}),
+        ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
+        ...(estimatedCostUsd !== undefined
+          ? { estimatedCostUsd: Number(estimatedCostUsd.toFixed(5)) }
+          : {}),
       },
     };
   }

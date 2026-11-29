@@ -1,11 +1,29 @@
 import {
   AIRequestSchema,
   AIResponseSchema,
+  resolveTaskPolicyGuardrails,
+  TASK_AI_POLICY_GUARDRAILS,
   type AIRequest,
   type AIResponse,
+  type PolicyExecutionGuardrails,
+  type ReasoningEffort,
+  type TaskAIPolicyMode,
 } from "@ai-copilot/contracts";
 import type { AIProvider, OrchestratorOptions } from "./types.js";
 import { AIProviderError } from "./errors.js";
+
+export { resolveTaskPolicyGuardrails, TASK_AI_POLICY_GUARDRAILS };
+
+export function resolvePolicyExecutionGuardrails(
+  policyMode: TaskAIPolicyMode = "full_copilot",
+  requestedMaxCompletionTokens?: number,
+  requestedReasoningEffort?: ReasoningEffort
+): PolicyExecutionGuardrails {
+  return resolveTaskPolicyGuardrails(policyMode, {
+    maxCompletionTokens: requestedMaxCompletionTokens,
+    reasoningEffort: requestedReasoningEffort,
+  });
+}
 
 export class AIOrchestrationService {
   private providers = new Map<string, AIProvider>();
@@ -39,7 +57,12 @@ export class AIOrchestrationService {
 
   public async generateAnswer(
     rawRequest: unknown,
-    options?: { providerId?: string | undefined; modelOverride?: string | undefined }
+    options?: {
+      providerId?: string | undefined;
+      modelOverride?: string | undefined;
+      maxCompletionTokens?: number | undefined;
+      reasoningEffort?: ReasoningEffort | undefined;
+    }
   ): Promise<AIResponse> {
     // 1. Strict runtime schema validation of incoming request
     const parseResult = AIRequestSchema.safeParse(rawRequest);
@@ -52,7 +75,34 @@ export class AIOrchestrationService {
       });
     }
 
-    const request: AIRequest = parseResult.data;
+    const rawParsedRequest: AIRequest = parseResult.data;
+    if (rawParsedRequest.policyMode === "prohibited") {
+      throw new AIProviderError({
+        message: "AI assistance is prohibited by task policy.",
+        code: "QUOTA_EXHAUSTED",
+        provider: options?.providerId ?? this.defaultProviderId,
+        isRetryable: false,
+      });
+    }
+
+    const requestedMaxCompletionTokens =
+      rawParsedRequest.maxCompletionTokens !== undefined &&
+      options?.maxCompletionTokens !== undefined
+        ? Math.min(rawParsedRequest.maxCompletionTokens, options.maxCompletionTokens)
+        : options?.maxCompletionTokens ?? rawParsedRequest.maxCompletionTokens;
+
+    const guardrails = resolvePolicyExecutionGuardrails(
+      rawParsedRequest.policyMode ?? "full_copilot",
+      requestedMaxCompletionTokens,
+      options?.reasoningEffort ?? rawParsedRequest.reasoningEffort
+    );
+
+    const request: AIRequest = {
+      ...rawParsedRequest,
+      maxCompletionTokens: guardrails.maxCompletionTokens,
+      reasoningEffort: guardrails.reasoningEffort,
+    };
+
     const provider = this.getProvider(options?.providerId);
 
     // 2. Execution with timeout and retry logic

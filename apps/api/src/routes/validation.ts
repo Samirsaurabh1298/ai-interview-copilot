@@ -3,13 +3,25 @@ import {
   CodeValidationRequestSchema,
   type CodeValidationResponse,
 } from "@ai-copilot/contracts";
-import { CodeRunnerClient } from "@ai-copilot/code-runner";
 import type { AppConfig } from "../config.js";
+import type { AuthService } from "../services/auth.js";
+import {
+  RunAlreadyInProgressError,
+  RunnerBusyError,
+  RunnerExecutionCoordinator,
+} from "../services/runner-coordinator.js";
 
 export const validationRoutes: FastifyPluginAsync<{
   config?: AppConfig;
+  authService?: AuthService;
+  runnerCoordinator?: RunnerExecutionCoordinator;
 }> = async (fastify, opts) => {
-  const runnerClient = new CodeRunnerClient();
+  const coordinator =
+    opts.runnerCoordinator ??
+    new RunnerExecutionCoordinator({
+      maxConcurrentJobs: opts.config?.RUNNER_MAX_CONCURRENT_JOBS,
+      queueTimeoutMs: opts.config?.RUNNER_QUEUE_TIMEOUT_MS,
+    });
   const executionEnabled =
     opts.config?.RUNNER_EXECUTION_ENABLED ?? (process.env.NODE_ENV === "test");
 
@@ -17,6 +29,8 @@ export const validationRoutes: FastifyPluginAsync<{
     return {
       executionEnabled,
       runtime: executionEnabled ? "gvisor_isolated" : "disabled",
+      maxConcurrentJobs: coordinator.getCapacity(),
+      activeJobs: coordinator.getActiveCount(),
       message: executionEnabled
         ? "Isolated execution engine is active."
         : "Untrusted candidate code execution is disabled pending verified Linux gVisor deployment.",
@@ -36,6 +50,7 @@ export const validationRoutes: FastifyPluginAsync<{
     if (!executionEnabled) {
       return reply.status(403).send({
         error: "RUNNER_EXECUTION_DISABLED",
+        testExecutionStatus: "NOT_RUN",
         message:
           "Untrusted candidate code execution is disabled pending verified isolated Linux gVisor worker deployment. Submissions are preserved for code review, comprehension, and reviewer rubric scoring.",
         securityGate: "RUNNER_EXECUTION_DISABLED",
@@ -43,10 +58,48 @@ export const validationRoutes: FastifyPluginAsync<{
       });
     }
 
+    const query = request.query as { sessionId?: string } | undefined;
+    const headerSessionId =
+      typeof request.headers["x-session-id"] === "string"
+        ? request.headers["x-session-id"]
+        : undefined;
+
+    let authSessionId: string | undefined;
+    let authOrgId: string | undefined;
+    if (opts.authService && request.headers.authorization) {
+      try {
+        const auth = opts.authService.parseAuthHeader(request.headers.authorization);
+        authSessionId = auth.sessionId;
+        authOrgId = auth.organizationId;
+      } catch {
+        // Unauthenticated or malformed bearer handled elsewhere
+      }
+    }
+
+    const sessionId =
+      parseResult.data.sessionId || query?.sessionId || headerSessionId || authSessionId;
+
     try {
-      const response: CodeValidationResponse = await runnerClient.execute(parseResult.data);
+      const response: CodeValidationResponse = await coordinator.executeValidation({
+        request: parseResult.data,
+        sessionId,
+        orgId: authOrgId,
+      });
       return reply.status(200).send(response);
     } catch (err: unknown) {
+      if (err instanceof RunAlreadyInProgressError || (err as { code?: string })?.code === "RUN_ALREADY_IN_PROGRESS") {
+        return reply.status(429).send({
+          error: "RUN_ALREADY_IN_PROGRESS",
+          message: err instanceof Error ? err.message : "A test run is already in progress for this session.",
+        });
+      }
+      if (err instanceof RunnerBusyError || (err as { code?: string })?.code === "RUNNER_BUSY") {
+        return reply.status(503).send({
+          error: "RUNNER_BUSY",
+          testExecutionStatus: "UNAVAILABLE",
+          message: err instanceof Error ? err.message : "Code runner is currently saturated; please retry shortly.",
+        });
+      }
       request.log.error({ err }, "Sandbox execution error");
       return reply.status(500).send({
         error: "Sandbox error",

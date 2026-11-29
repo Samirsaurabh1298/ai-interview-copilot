@@ -4,7 +4,7 @@ import type {
   AIResponse,
   ModelCapability,
 } from "@ai-copilot/contracts";
-import { InterviewAnswerSchema } from "@ai-copilot/contracts";
+import { InterviewAnswerSchema, resolveTaskPolicyGuardrails } from "@ai-copilot/contracts";
 import type { AIProvider } from "@ai-copilot/ai-core";
 import {
   AIProviderError,
@@ -68,6 +68,10 @@ export class OpenAIProvider implements AIProvider {
   public async generate(request: AIRequest, modelOverride?: string): Promise<AIResponse> {
     const model = modelOverride ?? this.defaultModel;
     const userPrompt = buildPromptForRequest(request);
+    const guardrails = resolveTaskPolicyGuardrails(request.policyMode ?? "full_copilot", {
+      maxCompletionTokens: request.maxCompletionTokens,
+      reasoningEffort: request.reasoningEffort,
+    });
 
     try {
       const completion = await this.client.chat.completions.create({
@@ -78,6 +82,7 @@ export class OpenAIProvider implements AIProvider {
         ],
         response_format: { type: "json_object" },
         temperature: request.policyMode === "flawed_junior" ? 0.5 : 0.1,
+        max_completion_tokens: guardrails.maxCompletionTokens,
       });
 
       const messageContent = completion.choices[0]?.message.content;

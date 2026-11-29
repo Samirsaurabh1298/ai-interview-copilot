@@ -3,14 +3,24 @@ import cors from "@fastify/cors";
 import { CodeValidationRequestSchema } from "@ai-copilot/contracts";
 import { executeCodeInSandbox } from "./runner.js";
 import { OciGvisorExecutionProvider } from "./providers/oci-gvisor.js";
+import { BoundedSemaphore, RunnerBusyError } from "./semaphore.js";
 
 export interface RunnerServerOptions {
   authToken?: string | undefined;
   allowUnauthenticated?: boolean | undefined;
+  maxConcurrentJobs?: number | undefined;
+  queueTimeoutMs?: number | undefined;
 }
 
 export async function buildRunnerServer(options?: RunnerServerOptions) {
   const ociProvider = new OciGvisorExecutionProvider();
+  const maxConcurrentJobs =
+    options?.maxConcurrentJobs ??
+    Math.max(1, parseInt(process.env.RUNNER_MAX_CONCURRENT_JOBS || "8", 10) || 8);
+  const queueTimeoutMs =
+    options?.queueTimeoutMs ??
+    Math.max(50, parseInt(process.env.RUNNER_QUEUE_TIMEOUT_MS || "5000", 10) || 5000);
+  const semaphore = new BoundedSemaphore(maxConcurrentJobs, queueTimeoutMs);
   const configuredSecret =
     options?.authToken ??
     process.env.CODE_RUNNER_SECRET ??
@@ -70,9 +80,21 @@ export async function buildRunnerServer(options?: RunnerServerOptions) {
     }
 
     try {
-      const result = await executeCodeInSandbox(parseResult.data);
-      return reply.status(200).send(result);
+      const release = await semaphore.acquire(queueTimeoutMs);
+      try {
+        const result = await executeCodeInSandbox(parseResult.data);
+        return reply.status(200).send(result);
+      } finally {
+        release();
+      }
     } catch (err: unknown) {
+      if (err instanceof RunnerBusyError) {
+        return reply.status(503).send({
+          error: "RUNNER_BUSY",
+          status: "UNAVAILABLE",
+          message: err.message,
+        });
+      }
       request.log.error({ err }, "Sandbox execution error");
       return reply.status(500).send({
         error: "Execution failed",

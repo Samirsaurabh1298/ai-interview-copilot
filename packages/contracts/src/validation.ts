@@ -13,6 +13,7 @@ export type ProgrammingLanguage = z.infer<typeof ProgrammingLanguageSchema>;
 
 export const CodeValidationRequestSchema = z
   .object({
+    sessionId: z.string().optional(),
     language: ProgrammingLanguageSchema,
     code: z.string().optional().default(""),
     files: z.record(z.string(), z.string()).optional(),

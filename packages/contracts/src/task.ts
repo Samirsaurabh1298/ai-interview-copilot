@@ -31,11 +31,71 @@ export const TaskAIPolicyModeSchema = z.enum([
 ]);
 export type TaskAIPolicyMode = z.infer<typeof TaskAIPolicyModeSchema>;
 
+export const ReasoningEffortSchema = z.enum(["low", "medium"]);
+export type ReasoningEffort = z.infer<typeof ReasoningEffortSchema>;
+
+export interface PolicyExecutionGuardrails {
+  maxCompletionTokens: number;
+  reasoningEffort: ReasoningEffort;
+}
+
+export const TASK_AI_POLICY_GUARDRAILS: Record<
+  TaskAIPolicyMode,
+  PolicyExecutionGuardrails
+> = {
+  prohibited: {
+    maxCompletionTokens: 0,
+    reasoningEffort: "low",
+  },
+  full_copilot: {
+    maxCompletionTokens: 1600,
+    reasoningEffort: "medium",
+  },
+  restricted_explainer: {
+    maxCompletionTokens: 900,
+    reasoningEffort: "low",
+  },
+  flawed_junior: {
+    maxCompletionTokens: 700,
+    reasoningEffort: "low",
+  },
+};
+
+export function resolveTaskPolicyGuardrails(
+  policyMode: TaskAIPolicyMode = "full_copilot",
+  overrides?: {
+    maxCompletionTokens?: number | undefined;
+    reasoningEffort?: ReasoningEffort | undefined;
+  }
+): PolicyExecutionGuardrails {
+  const ceiling = TASK_AI_POLICY_GUARDRAILS[policyMode] ?? TASK_AI_POLICY_GUARDRAILS.full_copilot;
+  if (policyMode === "prohibited") {
+    return { maxCompletionTokens: 0, reasoningEffort: "low" };
+  }
+
+  const maxCompletionTokens =
+    overrides?.maxCompletionTokens !== undefined
+      ? Math.max(64, Math.min(overrides.maxCompletionTokens, ceiling.maxCompletionTokens))
+      : ceiling.maxCompletionTokens;
+
+  const reasoningEffort: ReasoningEffort =
+    ceiling.reasoningEffort === "low"
+      ? "low"
+      : overrides?.reasoningEffort ?? ceiling.reasoningEffort;
+
+  return {
+    maxCompletionTokens,
+    reasoningEffort,
+  };
+}
+
 export const TaskAIPolicySchema = z.object({
   enabled: z.boolean().default(false),
   mode: TaskAIPolicyModeSchema.default("prohibited"),
   allowedModel: z.string().default("gpt-4o-mini"),
   maxBudgetUsd: z.number().min(0.01).max(5.0).default(0.15),
+  maxCompletionTokens: z.number().int().min(64).max(4096).optional(),
+  reasoningEffort: ReasoningEffortSchema.optional(),
   candidateDisclosure: z
     .string()
     .default("AI assistance is configured by the hiring company for this specific task."),

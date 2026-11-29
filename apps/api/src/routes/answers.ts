@@ -1,5 +1,10 @@
 import type { FastifyPluginAsync } from "fastify";
-import { AIRequestSchema, type AIResponse } from "@ai-copilot/contracts";
+import {
+  AIRequestSchema,
+  resolveTaskPolicyGuardrails,
+  type AIResponse,
+  type ReasoningEffort,
+} from "@ai-copilot/contracts";
 import type { AIOrchestrationService } from "@ai-copilot/ai-core";
 import { AIProviderError } from "@ai-copilot/ai-core";
 import type { AIUsageGatewayService } from "../services/gateway.js";
@@ -76,10 +81,12 @@ export const answersRoutes: FastifyPluginAsync<{
       }
     }
 
-    // Task-level AI Policy Enforcement (authoritative server-side policy + model lock)
+    // Task-level AI Policy Enforcement (authoritative server-side policy + model lock + token guardrails)
     let aiRequestPayload = parseResult.data;
     let effectiveModel = query?.model;
-    let authoritativePolicyMode = parseResult.data.policyMode;
+    let authoritativePolicyMode = parseResult.data.policyMode ?? "full_copilot";
+    let taskMaxCompletionTokens = parseResult.data.maxCompletionTokens;
+    let taskReasoningEffort: ReasoningEffort | undefined = parseResult.data.reasoningEffort;
 
     if (query?.taskId && effectiveSessionId && sessionService && templateService) {
       try {
@@ -96,10 +103,15 @@ export const answersRoutes: FastifyPluginAsync<{
 
         if (task?.aiPolicy?.mode) {
           authoritativePolicyMode = task.aiPolicy.mode;
-          aiRequestPayload = {
-            ...parseResult.data,
-            policyMode: task.aiPolicy.mode,
-          };
+          if (task.aiPolicy.maxCompletionTokens !== undefined) {
+            taskMaxCompletionTokens =
+              taskMaxCompletionTokens !== undefined
+                ? Math.min(taskMaxCompletionTokens, task.aiPolicy.maxCompletionTokens)
+                : task.aiPolicy.maxCompletionTokens;
+          }
+          if (task.aiPolicy.reasoningEffort !== undefined) {
+            taskReasoningEffort = task.aiPolicy.reasoningEffort;
+          }
 
           if (task.aiPolicy.mode === "flawed_junior") {
             // Lock model to configured weak/small model so candidate cannot override ?model=gpt-4o
@@ -113,11 +125,36 @@ export const answersRoutes: FastifyPluginAsync<{
       }
     }
 
+    const guardrails = resolveTaskPolicyGuardrails(authoritativePolicyMode, {
+      maxCompletionTokens: taskMaxCompletionTokens,
+      reasoningEffort: taskReasoningEffort,
+    });
+
+    aiRequestPayload = {
+      ...aiRequestPayload,
+      policyMode: authoritativePolicyMode,
+      maxCompletionTokens: guardrails.maxCompletionTokens,
+      reasoningEffort: guardrails.reasoningEffort,
+    };
+
+    const estimatedInputTokens = Math.max(
+      300,
+      Math.ceil(JSON.stringify(aiRequestPayload).length / 4)
+    );
+
     let reservationId: string | undefined;
 
     try {
       if (gateway && effectiveSessionId) {
-        reservationId = gateway.reserveBudget(effectiveSessionId, effectiveModel || "default");
+        reservationId = gateway.reserveBudget(
+          effectiveSessionId,
+          effectiveModel || "default",
+          {
+            inputTokens: estimatedInputTokens,
+            maxCompletionTokens: guardrails.maxCompletionTokens,
+            reasoningEffort: guardrails.reasoningEffort,
+          }
+        );
       }
 
       let response: AIResponse;
@@ -125,18 +162,24 @@ export const answersRoutes: FastifyPluginAsync<{
         try {
           response = await orchestrator.generateAnswer(aiRequestPayload, {
             modelOverride: effectiveModel,
+            maxCompletionTokens: guardrails.maxCompletionTokens,
+            reasoningEffort: guardrails.reasoningEffort,
           });
         } catch (genErr: unknown) {
           request.log.warn({ genErr }, "Primary default AI provider failed, engaging resilient fallback provider");
           response = await orchestrator.generateAnswer(aiRequestPayload, {
             providerId: "mock",
             modelOverride: effectiveModel,
+            maxCompletionTokens: guardrails.maxCompletionTokens,
+            reasoningEffort: guardrails.reasoningEffort,
           });
         }
       } else {
         response = await orchestrator.generateAnswer(aiRequestPayload, {
           providerId: query.provider,
           modelOverride: effectiveModel,
+          maxCompletionTokens: guardrails.maxCompletionTokens,
+          reasoningEffort: guardrails.reasoningEffort,
         });
       }
 

@@ -5,12 +5,19 @@ import type {
 import { executeCodeInSandbox } from "./runner.js";
 import { OciGvisorExecutionProvider } from "./providers/oci-gvisor.js";
 import type { ExecutionEnvironmentInfo } from "./providers/types.js";
+import {
+  BoundedSemaphore,
+  RunAlreadyInProgressError,
+  RunnerBusyError,
+} from "./semaphore.js";
 
 export interface CodeRunnerClientOptions {
   serviceUrl?: string | undefined;
   authToken?: string | undefined;
   timeoutMs?: number | undefined;
   allowLocalFallback?: boolean | undefined;
+  maxConcurrentJobs?: number | undefined;
+  queueTimeoutMs?: number | undefined;
 }
 
 export class CodeRunnerClient {
@@ -19,6 +26,8 @@ export class CodeRunnerClient {
   private readonly timeoutMs: number;
   private readonly allowLocalFallback: boolean;
   private readonly ociProvider: OciGvisorExecutionProvider;
+  private readonly localSemaphore: BoundedSemaphore;
+  private readonly queueTimeoutMs: number;
 
   constructor(options?: CodeRunnerClientOptions) {
     this.serviceUrl =
@@ -33,6 +42,13 @@ export class CodeRunnerClient {
     this.timeoutMs = options?.timeoutMs || 20000;
     this.allowLocalFallback = options?.allowLocalFallback ?? true;
     this.ociProvider = new OciGvisorExecutionProvider();
+    const maxConcurrent =
+      options?.maxConcurrentJobs ??
+      Math.max(1, parseInt(process.env.RUNNER_MAX_CONCURRENT_JOBS || "8", 10) || 8);
+    this.queueTimeoutMs =
+      options?.queueTimeoutMs ??
+      Math.max(50, parseInt(process.env.RUNNER_QUEUE_TIMEOUT_MS || "5000", 10) || 5000);
+    this.localSemaphore = new BoundedSemaphore(maxConcurrent, this.queueTimeoutMs);
   }
 
   private getAuthHeaders(): Record<string, string> {
@@ -100,7 +116,20 @@ export class CodeRunnerClient {
       if (res.ok) {
         return (await res.json()) as CodeValidationResponse;
       }
+
+      if (res.status === 429) {
+        const errBody = (await res.json().catch(() => ({}))) as { message?: string };
+        throw new RunAlreadyInProgressError(errBody.message);
+      }
+
+      if (res.status === 503) {
+        const errBody = (await res.json().catch(() => ({}))) as { message?: string };
+        throw new RunnerBusyError(errBody.message);
+      }
     } catch (err) {
+      if (err instanceof RunnerBusyError || err instanceof RunAlreadyInProgressError) {
+        throw err;
+      }
       if (!this.allowLocalFallback) {
         throw new Error(
           `Dedicated Code Runner Daemon unreachable at ${this.serviceUrl}: ${err instanceof Error ? err.message : String(err)}`
@@ -108,8 +137,13 @@ export class CodeRunnerClient {
       }
     }
 
-    // 2. Fallback to hardened local execution if permitted
-    return executeCodeInSandbox(request);
+    // 2. Fallback to hardened local execution if permitted (bounded by local semaphore)
+    const release = await this.localSemaphore.acquire(this.queueTimeoutMs);
+    try {
+      return await executeCodeInSandbox(request);
+    } finally {
+      release();
+    }
   }
 }
 

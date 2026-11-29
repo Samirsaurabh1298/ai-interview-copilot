@@ -1,4 +1,5 @@
 import type {
+  ReasoningEffort,
   SessionBudgetStatus,
   ToolPolicy,
 } from "@ai-copilot/contracts";
@@ -120,7 +121,13 @@ export class AIUsageGatewayService {
   public reserveBudget(
     sessionId: string,
     model: string,
-    estimatedTokens = { input: 1000, output: 1500 }
+    estimatedTokens:
+      | { input: number; output: number }
+      | {
+          inputTokens?: number | undefined;
+          maxCompletionTokens: number;
+          reasoningEffort?: ReasoningEffort | undefined;
+        } = { input: 1000, output: 1500 }
   ): string {
     let session = this.sessionBudgets.get(sessionId);
     if (!session) {
@@ -146,11 +153,26 @@ export class AIUsageGatewayService {
       outputPerMillionUsd: 0.60,
     };
 
+    let estimatedInput = 1000;
+    let estimatedOutputWithReasoning = 1500;
+    if ("maxCompletionTokens" in estimatedTokens) {
+      estimatedInput = estimatedTokens.inputTokens ?? 800;
+      const effort = estimatedTokens.reasoningEffort ?? "medium";
+      const reasoningHeadroom =
+        effort === "medium"
+          ? Math.ceil(estimatedTokens.maxCompletionTokens * 0.5)
+          : Math.ceil(estimatedTokens.maxCompletionTokens * 0.25);
+      estimatedOutputWithReasoning = estimatedTokens.maxCompletionTokens + reasoningHeadroom;
+    } else {
+      estimatedInput = estimatedTokens.input;
+      estimatedOutputWithReasoning = estimatedTokens.output;
+    }
+
     // Calculate reservation estimate (minimum $0.001 to prevent micro-runaway)
     const estimatedCostUsd = Math.max(
       0.001,
-      (estimatedTokens.input / 1_000_000) * rate.inputPerMillionUsd +
-        (estimatedTokens.output / 1_000_000) * rate.outputPerMillionUsd
+      (estimatedInput / 1_000_000) * rate.inputPerMillionUsd +
+        (estimatedOutputWithReasoning / 1_000_000) * rate.outputPerMillionUsd
     );
 
     const projectedTotal = session.consumedUsd + session.reservedUsd + estimatedCostUsd;
@@ -174,7 +196,8 @@ export class AIUsageGatewayService {
     reservationId: string,
     model: string,
     inputTokens: number,
-    outputTokens: number
+    outputTokens: number,
+    extraReasoningTokens: number = 0
   ): { costUsd: number; status: SessionBudgetStatus } {
     let session = this.sessionBudgets.get(sessionId);
     if (!session) {
@@ -192,9 +215,10 @@ export class AIUsageGatewayService {
       inputPerMillionUsd: 0.15,
       outputPerMillionUsd: 0.60,
     };
+    const billedOutputTokens = Math.max(0, outputTokens) + Math.max(0, extraReasoningTokens);
     const costUsd =
-      (inputTokens / 1_000_000) * rate.inputPerMillionUsd +
-      (outputTokens / 1_000_000) * rate.outputPerMillionUsd;
+      (Math.max(0, inputTokens) / 1_000_000) * rate.inputPerMillionUsd +
+      (billedOutputTokens / 1_000_000) * rate.outputPerMillionUsd;
 
     session.consumedUsd += costUsd;
 

@@ -524,6 +524,9 @@ importers:
       fastify:
         specifier: ^5.2.1
         version: 5.12.7
+      typescript:
+        specifier: ^5.8.2
+        version: 5.9.3
       zod:
         specifier: ^3.24.2
         version: 3.25.76
@@ -534,9 +537,6 @@ importers:
       tsup:
         specifier: ^8.4.0
         version: 8.5.1(jiti@1.21.7)(postcss@8.5.32)(tsx@4.23.15)(typescript@5.9.3)
-      typescript:
-        specifier: ^5.8.2
-        version: 5.9.3
       vitest:
         specifier: ^3.0.8
         version: 3.2.7(@types/node@22.20.5)(jiti@1.21.7)(tsx@4.23.15)

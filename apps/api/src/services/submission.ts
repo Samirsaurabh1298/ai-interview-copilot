@@ -22,6 +22,7 @@ import {
 } from "./session.js";
 import { SubmissionRepository } from "../repositories/submission.repo.js";
 import { SessionRepository } from "../repositories/session.repo.js";
+import type { RunnerExecutionCoordinator } from "./runner-coordinator.js";
 
 const codeRunnerClient = new CodeRunnerClient();
 
@@ -110,6 +111,7 @@ export class SubmissionService {
   private repo: SubmissionRepository;
   private sessionRepo: SessionRepository;
   private invitationService?: CandidateInvitationService | undefined;
+  private runnerCoordinator?: RunnerExecutionCoordinator | undefined;
 
   constructor(
     private sessionService: AssessmentSessionService,
@@ -126,6 +128,10 @@ export class SubmissionService {
 
   public setInvitationService(invitationService: CandidateInvitationService): void {
     this.invitationService = invitationService;
+  }
+
+  public setRunnerCoordinator(coordinator: RunnerExecutionCoordinator): void {
+    this.runnerCoordinator = coordinator;
   }
 
   private async executeSandboxSafely(
@@ -168,14 +174,17 @@ export class SubmissionService {
     }
 
     try {
-      const result = await codeRunnerClient.execute({
+      const validationPayload = {
         code,
         ...(files && Object.keys(files).length > 0 ? { files } : {}),
         testCode,
         language,
         timeoutMs: 5000,
         memoryLimitMb: 128,
-      });
+      };
+      const result = this.runnerCoordinator
+        ? await this.runnerCoordinator.executeValidation({ request: validationPayload })
+        : await codeRunnerClient.execute(validationPayload);
       const pCount = result.tests ? result.tests.filter((t) => t.passed).length : 0;
       const tCount = result.tests ? result.tests.length : 0;
       return {

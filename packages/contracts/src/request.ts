@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { TaskTypeSchema } from "./tasks.js";
-import { TaskAIPolicyModeSchema } from "./task.js";
+import { ReasoningEffortSchema, TaskAIPolicyModeSchema } from "./task.js";
 import { InterviewAnswerSchema } from "./answer.js";
 
 export const ContextSourceSchema = z.enum(["user", "screenshot", "repository"]);
@@ -25,6 +25,8 @@ export const AIRequestSchema = z.object({
   context: z.array(ContextItemSchema).optional().default([]),
   responseStyle: ResponseStyleSchema.optional().default("concise"),
   policyMode: TaskAIPolicyModeSchema.optional(),
+  maxCompletionTokens: z.number().int().min(64).max(4096).optional(),
+  reasoningEffort: ReasoningEffortSchema.optional(),
 });
 
 export type AIRequest = z.infer<typeof AIRequestSchema>;
@@ -36,6 +38,7 @@ export const AIResponseSchema = InterviewAnswerSchema.extend({
     .object({
       inputTokens: z.number().int().nonnegative().optional(),
       outputTokens: z.number().int().nonnegative().optional(),
+      reasoningTokens: z.number().int().nonnegative().optional(),
       estimatedCostUsd: z.number().nonnegative().optional(),
     })
     .optional(),

@@ -31,6 +31,7 @@ import { UsageLedgerService } from "./services/ledger.js";
 import { AIUsageGatewayService } from "./services/gateway.js";
 import { OrganizationService } from "./services/organization.js";
 import { AuthService, TokenRevokedError } from "./services/auth.js";
+import { RunnerExecutionCoordinator } from "./services/runner-coordinator.js";
 import { AssessmentTemplateService } from "./services/template.js";
 import { AssessmentVersioningService } from "./services/versioning.js";
 import { CandidateInvitationService } from "./services/invitation.js";
@@ -229,8 +230,13 @@ export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
   );
   const integrityService = new IntegrityService(eventsService, sessionService);
   const magicLinkService = new MagicLinkService(orgService, emailService, config.APP_BASE_URL);
+  const runnerCoordinator = new RunnerExecutionCoordinator({
+    maxConcurrentJobs: config.RUNNER_MAX_CONCURRENT_JOBS,
+    queueTimeoutMs: config.RUNNER_QUEUE_TIMEOUT_MS,
+  });
 
   submissionService.setInvitationService(invitationService);
+  submissionService.setRunnerCoordinator(runnerCoordinator);
 
   // Server-Authoritative Session Expiry Processor (LOOP 10.0.3)
   const expiryProcessor = new SessionExpiryProcessor(
@@ -417,6 +423,8 @@ export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
   await app.register(validationRoutes, {
     prefix: "/api/v1/code",
     config,
+    authService,
+    runnerCoordinator,
   });
 
   await app.register(contextRoutes, {

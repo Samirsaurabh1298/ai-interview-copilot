@@ -22,6 +22,13 @@
       "when": 1795845219055,
       "tag": "0002_married_cobalt_man",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1795919511749,
+      "tag": "0003_mysterious_mephisto",
+      "breakpoints": true
     }
   ]
 }

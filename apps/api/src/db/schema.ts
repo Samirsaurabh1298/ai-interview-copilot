@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import {
   pgTable,
   varchar,
@@ -423,6 +424,32 @@ export const authRateLimits = pgTable("auth_rate_limits", {
   requestCount: integer("request_count").notNull().default(1),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+// ==============================================================================
+// 16. Runner Execution Jobs Table (LOOP 12.0.2 Bounded Queue & Backpressure)
+// ==============================================================================
+export const runnerExecutionJobs = pgTable(
+  "runner_execution_jobs",
+  {
+    id: varchar("id", { length: 128 }).primaryKey(),
+    sessionId: varchar("session_id", { length: 128 }),
+    orgId: varchar("org_id", { length: 128 }),
+    status: varchar("status", { length: 20 }).notNull(),
+    payloadHash: char("payload_hash", { length: 64 }).notNull(),
+    resultJson: jsonb("result_json").$type<Record<string, unknown>>(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    startedAt: timestamp("started_at", { withTimezone: true }),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+  },
+  (table) => [
+    index("idx_runner_jobs_session_status").on(table.sessionId, table.status),
+    index("idx_runner_jobs_org").on(table.orgId),
+    index("idx_runner_jobs_created").on(table.createdAt),
+    uniqueIndex("uniq_runner_active_session")
+      .on(table.sessionId)
+      .where(sql`session_id IS NOT NULL AND status IN ('QUEUED', 'RUNNING')`),
+  ]
+);
 
 
 

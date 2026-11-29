@@ -97,5 +97,85 @@ describe("AIOrchestrationService", () => {
     expect(explainerResp.code).toBe("");
     expect(explainerResp.codeChanges).toEqual([]);
   });
+
+  it("enforces maxCompletionTokens and reasoningEffort ceilings per TaskAIPolicyMode and clamps caller overrides", async () => {
+    const capturedRequests: Array<{ maxCompletionTokens?: number | undefined; reasoningEffort?: string | undefined; policyMode?: string | undefined }> = [];
+    orchestrator.registerProvider({
+      id: "spy-provider",
+      name: "Spy Provider",
+      defaultModel: "qwen/qwen3.8-27b",
+      getCapabilities: async () => [],
+      generate: async (req) => {
+        capturedRequests.push({
+          maxCompletionTokens: req.maxCompletionTokens,
+          reasoningEffort: req.reasoningEffort,
+          policyMode: req.policyMode,
+        });
+        return mockProvider.generate(req);
+      },
+    });
+
+    // 1. flawed_junior enforces tighter ceiling (700 tokens, low reasoning) even when caller requests 4000 / medium
+    await orchestrator.generateAnswer(
+      {
+        task: "debug",
+        question: "Fix sorting bug",
+        policyMode: "flawed_junior",
+        maxCompletionTokens: 4000,
+        reasoningEffort: "medium",
+      },
+      { providerId: "spy-provider" }
+    );
+    expect(capturedRequests[0]).toEqual({
+      policyMode: "flawed_junior",
+      maxCompletionTokens: 700,
+      reasoningEffort: "low",
+    });
+
+    // 2. restricted_explainer enforces 900 tokens / low reasoning
+    await orchestrator.generateAnswer(
+      {
+        task: "explain",
+        question: "Explain immutability",
+        policyMode: "restricted_explainer",
+      },
+      { providerId: "spy-provider" }
+    );
+    expect(capturedRequests[1]).toEqual({
+      policyMode: "restricted_explainer",
+      maxCompletionTokens: 900,
+      reasoningEffort: "low",
+    });
+
+    // 3. full_copilot defaults to 1600 / medium, allows tightening below ceiling
+    await orchestrator.generateAnswer(
+      {
+        task: "implement",
+        question: "Implement priority queue",
+        policyMode: "full_copilot",
+        maxCompletionTokens: 600,
+        reasoningEffort: "low",
+      },
+      { providerId: "spy-provider" }
+    );
+    expect(capturedRequests[2]).toEqual({
+      policyMode: "full_copilot",
+      maxCompletionTokens: 600,
+      reasoningEffort: "low",
+    });
+
+    // 4. prohibited policy fails fast before invoking provider
+    await expect(
+      orchestrator.generateAnswer(
+        {
+          task: "debug",
+          question: "Give me the answer",
+          policyMode: "prohibited",
+        },
+        { providerId: "spy-provider" }
+      )
+    ).rejects.toThrow(/prohibited/i);
+    expect(capturedRequests).toHaveLength(3);
+  });
 });
 

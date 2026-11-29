@@ -509,5 +509,77 @@ test("multi-file python multiply", test_mult)
     expect(pyRes.passed).toBe(true);
     expect(pyRes.tests[0]?.passed).toBe(true);
   });
+
+  it("LOOP 12.0.2: transpiles TypeScript enums, constructor parameter properties, and extensionless relative imports in multi-file workspaces", async () => {
+    const result = await executeCodeInSandbox({
+      language: "typescript",
+      code: "",
+      files: {
+        "src/types.ts": `
+export enum TaskStatus {
+  Pending = "PENDING",
+  Completed = "COMPLETED",
+}
+
+export interface AuditEntry {
+  id: string;
+  status: TaskStatus;
+}
+`,
+        "src/store.ts": `
+import { TaskStatus, type AuditEntry } from "./types";
+
+export class TaskTracker {
+  private items: AuditEntry[] = [];
+
+  constructor(
+    public readonly ownerId: string,
+    private readonly prefix: string = "tsk"
+  ) {}
+
+  public add(rawId: string): AuditEntry {
+    const entry: AuditEntry = {
+      id: \`\${this.prefix}_\${rawId}\`,
+      status: TaskStatus.Pending,
+    };
+    this.items.push(entry);
+    return entry;
+  }
+
+  public complete(id: string): AuditEntry | undefined {
+    const found = this.items.find((item) => item.id === id);
+    if (found) {
+      found.status = TaskStatus.Completed;
+    }
+    return found;
+  }
+}
+`,
+        "src/index.ts": `export { TaskTracker } from "./store"; export { TaskStatus } from "./types";`,
+      },
+      testCode: `
+import assert from "node:assert/strict";
+import { TaskTracker, TaskStatus } from "./src";
+
+test("supports enum, constructor parameter properties, and extensionless barrel imports", () => {
+  const tracker = new TaskTracker("org_123", "job");
+  assert.equal(tracker.ownerId, "org_123");
+  const added = tracker.add("42");
+  assert.equal(added.id, "job_42");
+  assert.equal(added.status, TaskStatus.Pending);
+  const done = tracker.complete("job_42");
+  assert.equal(done?.status, TaskStatus.Completed);
+});
+`,
+      timeoutMs: 8000,
+      memoryLimitMb: 128,
+    });
+
+    expect(result.success).toBe(true);
+    expect(result.passed).toBe(true);
+    expect(result.exitCode).toBe(0);
+    expect(result.tests).toHaveLength(1);
+    expect(result.tests[0]?.passed).toBe(true);
+  }, 15000);
 });
 
