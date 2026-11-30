@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { RubricDimensionIdSchema, RubricRatingAnchorSchema } from "./assessment.js";
 import { HiringRecommendationSchema, ReviewerEvaluationSchema } from "./calibration.js";
+import { DefensePromptSchema, DefenseResponseItemSchema } from "./submission.js";
 
 // ==============================================================================
 // Evidence Citation Contract
@@ -128,6 +129,10 @@ export const HiringDecisionReportSchema = z.object({
     }),
     technicalIncidentsCount: z.number().int(),
   }),
+
+  // Post-Fix Technical Comprehension Defense (LOOP 13.0.2)
+  defensePrompts: z.array(DefensePromptSchema).optional(),
+  defenseResponses: z.array(DefenseResponseItemSchema).optional(),
 
   // Tamper-Evident Seal
   verificationSeal: TamperVerificationSealSchema,

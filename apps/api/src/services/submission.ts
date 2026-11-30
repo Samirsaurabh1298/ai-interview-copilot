@@ -23,6 +23,7 @@ import {
 import { SubmissionRepository } from "../repositories/submission.repo.js";
 import { SessionRepository } from "../repositories/session.repo.js";
 import type { RunnerExecutionCoordinator } from "./runner-coordinator.js";
+import type { DefensePromptsService } from "./defense-prompts.js";
 
 const codeRunnerClient = new CodeRunnerClient();
 
@@ -112,6 +113,7 @@ export class SubmissionService {
   private sessionRepo: SessionRepository;
   private invitationService?: CandidateInvitationService | undefined;
   private runnerCoordinator?: RunnerExecutionCoordinator | undefined;
+  private defensePromptsService?: DefensePromptsService | undefined;
 
   constructor(
     private sessionService: AssessmentSessionService,
@@ -132,6 +134,10 @@ export class SubmissionService {
 
   public setRunnerCoordinator(coordinator: RunnerExecutionCoordinator): void {
     this.runnerCoordinator = coordinator;
+  }
+
+  public setDefensePromptsService(service: DefensePromptsService): void {
+    this.defensePromptsService = service;
   }
 
   private async executeSandboxSafely(
@@ -607,6 +613,11 @@ export class SubmissionService {
     const serverAcknowledgedRevision =
       session.lastPersistedRevision ?? session.workspaceSnapshot?.revision ?? 0;
 
+    const resolvedDefensePrompts =
+      req.defensePrompts && req.defensePrompts.length > 0
+        ? req.defensePrompts
+        : this.defensePromptsService?.getCachedPrompts(sessionId);
+
     // 6. Assemble complete pre-fingerprint payload covering all evidence (Phase 3)
     const artifactDraft: Omit<SubmissionArtifact, "submissionFingerprint"> = {
       id: submissionId,
@@ -639,6 +650,9 @@ export class SubmissionService {
       serverAcknowledgedRevision,
       finalizedBy: req.finalizedBy || (wasGracePeriod ? "candidate_grace" : "candidate"),
       multiFileChanges: multiFileChanges || undefined,
+      ...(resolvedDefensePrompts && resolvedDefensePrompts.length > 0
+        ? { defensePrompts: resolvedDefensePrompts }
+        : {}),
       ...(req.defenseResponses && req.defenseResponses.length > 0
         ? { defenseResponses: req.defenseResponses }
         : {}),

@@ -258,6 +258,7 @@ export const submissionArtifacts = pgTable(
     serverAcknowledgedRevision: integer("server_acknowledged_revision"),
     finalizedBy: varchar("finalized_by", { length: 128 }),
     multiFileChanges: jsonb("multi_file_changes"),
+    defensePrompts: jsonb("defense_prompts"),
     defenseResponses: jsonb("defense_responses"),
   },
   (table) => [

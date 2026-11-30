@@ -281,6 +281,7 @@ async function ensureSchema(db: AppDatabase): Promise<void> {
     ALTER TABLE submission_artifacts ADD COLUMN IF NOT EXISTS server_acknowledged_revision INTEGER;
     ALTER TABLE submission_artifacts ADD COLUMN IF NOT EXISTS finalized_by VARCHAR(128);
     ALTER TABLE submission_artifacts ADD COLUMN IF NOT EXISTS multi_file_changes JSONB;
+    ALTER TABLE submission_artifacts ADD COLUMN IF NOT EXISTS defense_prompts JSONB;
     ALTER TABLE submission_artifacts ADD COLUMN IF NOT EXISTS defense_responses JSONB;
 
     -- LOOP 10.0.4 Explicit State Machine Migrations
@@ -484,6 +485,7 @@ export async function verifyProductionSchema(db: AppDatabase): Promise<void> {
     ["submission_artifacts", "server_acknowledged_revision"],
     ["submission_artifacts", "finalized_by"],
     ["submission_artifacts", "multi_file_changes"],
+    ["submission_artifacts", "defense_prompts"],
     ["submission_artifacts", "defense_responses"],
   ];
 

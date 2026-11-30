@@ -36,6 +36,9 @@ import type {
   SubmissionArtifact,
   SubmitAssessmentResponse,
   GetSubmissionResponse,
+  DefensePrompt,
+  GenerateDefensePromptsRequest,
+  GenerateDefensePromptsResponse,
   ReviewerEvaluation,
   SubmitReviewerEvaluationRequest,
   CalibrationConsensus,
@@ -636,6 +639,35 @@ export class ApiClient {
       throw new Error(err.message || err.error || "Failed to fetch session replay timeline");
     }
     return (await res.json()) as SessionReplayTimeline;
+  }
+
+  public static async generateDefensePrompts(
+    sessionId: string,
+    req: GenerateDefensePromptsRequest = {},
+    token?: string
+  ): Promise<GenerateDefensePromptsResponse> {
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (token) headers["Authorization"] = `Bearer ${token}`;
+
+    const fetchPromise = fetch(`${API_BASE_URL}/sessions/${sessionId}/defense-prompts`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(req),
+    });
+
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      setTimeout(() => reject(new Error("Defense prompt request timed out")), 4500);
+    });
+
+    const res = await Promise.race([fetchPromise, timeoutPromise]);
+    if (!res.ok) {
+      const err = (await res.json().catch(() => ({}))) as {
+        message?: string;
+        error?: string;
+      };
+      throw new Error(err.message || err.error || "Failed to generate defense prompts");
+    }
+    return (await res.json()) as GenerateDefensePromptsResponse;
   }
 
   public static async submitAssessment(

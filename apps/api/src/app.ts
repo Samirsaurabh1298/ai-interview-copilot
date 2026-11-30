@@ -39,6 +39,7 @@ import { CandidateInvitationService } from "./services/invitation.js";
 import { AssessmentSessionService } from "./services/session.js";
 import { SessionEventsService } from "./services/session-events.js";
 import { SessionReplayService } from "./services/replay.js";
+import { DefensePromptsService } from "./services/defense-prompts.js";
 import { SubmissionService } from "./services/submission.js";
 import { CalibrationService } from "./services/calibration.js";
 import { ReportService } from "./services/report.js";
@@ -249,6 +250,15 @@ export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
   submissionService.setInvitationService(invitationService);
   submissionService.setRunnerCoordinator(runnerCoordinator);
 
+  const defensePromptsService = new DefensePromptsService(
+    sessionService,
+    templateService,
+    eventsService,
+    orchestrator,
+    config
+  );
+  submissionService.setDefensePromptsService(defensePromptsService);
+
   // Server-Authoritative Session Expiry Processor (LOOP 10.0.3)
   const expiryProcessor = new SessionExpiryProcessor(
     sessionService,
@@ -352,6 +362,7 @@ export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
     sessionService,
     authService,
     submissionService,
+    defensePromptsService,
   });
 
   await app.register(sessionEventsRoutes, {

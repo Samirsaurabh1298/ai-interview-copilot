@@ -46,13 +46,51 @@ export type TestExecutionLog = z.infer<typeof TestExecutionLogSchema>;
 // Immutable Submission Artifact Schema (Task 14 / AD #9)
 // ==============================================================================
 
+export const DefensePromptCategorySchema = z.enum([
+  "modified_file",
+  "ai_accepted_patch",
+  "ai_rejected_patch",
+  "edge_case",
+]);
+export type DefensePromptCategory = z.infer<typeof DefensePromptCategorySchema>;
+
+export const DefensePromptSchema = z.object({
+  id: z.string(),
+  category: DefensePromptCategorySchema,
+  anchorFile: z.string(),
+  anchorSnippet: z.string(),
+  question: z.string(),
+  generatedBy: z.enum(["llm", "deterministic_heuristic"]),
+});
+export type DefensePrompt = z.infer<typeof DefensePromptSchema>;
+
+export const GenerateDefensePromptsRequestSchema = z.object({
+  currentCode: z.string().optional(),
+  multiFileChanges: z.record(z.string(), z.string()).optional(),
+});
+export type GenerateDefensePromptsRequest = z.infer<typeof GenerateDefensePromptsRequestSchema>;
+
+export const GenerateDefensePromptsResponseSchema = z.object({
+  sessionId: z.string(),
+  prompts: z.array(DefensePromptSchema),
+  generatedBy: z.enum(["llm", "deterministic_heuristic"]),
+});
+export type GenerateDefensePromptsResponse = z.infer<typeof GenerateDefensePromptsResponseSchema>;
+
 export const DefenseResponseItemSchema = z.object({
   questionId: z.string(),
   prompt: z.string(),
   answer: z.string(),
   targetFile: z.string().optional(),
+  anchorSnippet: z.string().optional(),
   anchorType: z
-    .enum(["modified_file", "ai_accepted_patch", "test_verification", "edge_case"])
+    .enum([
+      "modified_file",
+      "ai_accepted_patch",
+      "ai_rejected_patch",
+      "test_verification",
+      "edge_case",
+    ])
     .optional(),
 });
 export type DefenseResponseItem = z.infer<typeof DefenseResponseItemSchema>;
@@ -89,6 +127,7 @@ export const SubmissionArtifactSchema = z.object({
   serverAcknowledgedRevision: z.number().int().optional(),
   finalizedBy: z.string().optional(),
   multiFileChanges: z.record(z.string(), z.string()).optional(),
+  defensePrompts: z.array(DefensePromptSchema).optional(),
   defenseResponses: z.array(DefenseResponseItemSchema).optional(),
 });
 
@@ -107,6 +146,7 @@ export const SubmitAssessmentRequestSchema = z.object({
   taskSubmissions: z.record(z.string(), TaskSubmissionResultSchema).optional(),
   multiFileChanges: z.record(z.string(), z.string()).optional(),
   finalizedBy: z.string().optional(),
+  defensePrompts: z.array(DefensePromptSchema).optional(),
   defenseResponses: z.array(DefenseResponseItemSchema).optional(),
 });
 

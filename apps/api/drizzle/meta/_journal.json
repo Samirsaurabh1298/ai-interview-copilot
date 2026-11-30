@@ -36,6 +36,13 @@
       "when": 1795922400223,
       "tag": "0004_clever_jack_power",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1795935274587,
+      "tag": "0005_open_clea",
+      "breakpoints": true
     }
   ]
 }

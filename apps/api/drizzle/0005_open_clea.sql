@@ -1,0 +1,1 @@
+ALTER TABLE "submission_artifacts" ADD COLUMN "defense_prompts" jsonb;

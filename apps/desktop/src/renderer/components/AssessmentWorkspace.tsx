@@ -47,6 +47,7 @@ import type {
   AssessmentSessionStatus,
   SubmitAssessmentResponse,
   AssessmentTask,
+  DefensePrompt,
 } from "@ai-copilot/contracts";
 
 const STARTER_CODE = `export const PRIORITY_WEIGHTS: Record<string, number> = {
@@ -499,6 +500,8 @@ export const AssessmentWorkspace: React.FC<AssessmentWorkspaceProps> = ({
   const [isSubmitModalOpen, setIsSubmitModalOpen] = useState(false);
   const [explanation, setExplanation] = useState("");
   const [defenseAnswers, setDefenseAnswers] = useState<Record<string, string>>({});
+  const [dynamicDefensePrompts, setDynamicDefensePrompts] = useState<DefensePrompt[] | null>(null);
+  const [isLoadingDefensePrompts, setIsLoadingDefensePrompts] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submissionReceipt, setSubmissionReceipt] = useState<SubmitAssessmentResponse | null>(null);
   const [isReceiptModalOpen, setIsReceiptModalOpen] = useState(false);
@@ -506,14 +509,9 @@ export const AssessmentWorkspace: React.FC<AssessmentWorkspaceProps> = ({
   const [scorecard, setScorecard] = useState<AssessmentScorecard | null>(null);
   const [isScorecardOpen, setIsScorecardOpen] = useState(false);
 
-  // Diff-Anchored Post-Fix Defense Questions (LOOP 11.0.2)
-  const defensePrompts = (() => {
-    const prompts: Array<{
-      questionId: string;
-      prompt: string;
-      targetFile?: string;
-      anchorType: "modified_file" | "ai_accepted_patch" | "test_verification" | "edge_case";
-    }> = [];
+  // Diff-Anchored Post-Fix Defense Questions (LOOP 11.0.2 & 13.0.2)
+  const fallbackDefensePrompts: DefensePrompt[] = (() => {
+    const prompts: DefensePrompt[] = [];
 
     // 1. Anchor to actual modified files in virtual repository or primary file
     const modifiedFiles: string[] = [];
@@ -538,16 +536,24 @@ export const AssessmentWorkspace: React.FC<AssessmentWorkspaceProps> = ({
 
     const primaryTargetFile =
       modifiedFiles.length > 0
-        ? modifiedFiles.join(", ")
+        ? modifiedFiles[0]!
         : activeTask?.type === "repository_task"
           ? activeRepoFilePath
           : "primary solution";
 
+    const primarySnippet = (
+      repoFiles[primaryTargetFile]?.content ??
+      code ??
+      ""
+    ).slice(0, 320);
+
     prompts.push({
-      questionId: "def_root_cause_diff",
-      targetFile: primaryTargetFile,
-      anchorType: "modified_file",
-      prompt: `You modified [${primaryTargetFile}]. What specific defect or invariant violation did your diff resolve, and how does it avoid unintended side effects on callers?`,
+      id: "def_root_cause_diff",
+      category: "modified_file",
+      anchorFile: modifiedFiles.length > 0 ? modifiedFiles.join(", ") : primaryTargetFile,
+      anchorSnippet: primarySnippet,
+      question: `You modified [${modifiedFiles.length > 0 ? modifiedFiles.join(", ") : primaryTargetFile}]. What specific defect or invariant violation did your diff resolve, and how does it avoid unintended side effects on callers?`,
+      generatedBy: "deterministic_heuristic",
     });
 
     // 2. Anchor to AI copilot interactions / patch decisions
@@ -557,13 +563,17 @@ export const AssessmentWorkspace: React.FC<AssessmentWorkspaceProps> = ({
     const isFlawedAi = activeTask?.aiPolicy?.mode === "flawed_junior";
 
     if (acceptedCount > 0 || rejectedCount > 0 || queryCount > 0 || isFlawedAi) {
+      const isRejectedOnly = acceptedCount === 0 && rejectedCount > 0;
       prompts.push({
-        questionId: "def_ai_critical_eval",
-        anchorType: "ai_accepted_patch",
-        prompt:
+        id: "def_ai_critical_eval",
+        category: isRejectedOnly ? "ai_rejected_patch" : "ai_accepted_patch",
+        anchorFile: primaryTargetFile,
+        anchorSnippet: primarySnippet,
+        question:
           acceptedCount > 0
             ? `You accepted ${acceptedCount} AI-proposed patch(es)${isFlawedAi ? " under Flawed Junior AI policy" : ""}. Which assumptions or edge cases in the AI output did you verify or modify manually?`
             : `You interacted with the AI assistant (${queryCount} prompt(s), ${rejectedCount} rejected patch(es)). What flaw or limitation in the AI guidance led to your final design?`,
+        generatedBy: "deterministic_heuristic",
       });
     }
 
@@ -571,16 +581,56 @@ export const AssessmentWorkspace: React.FC<AssessmentWorkspaceProps> = ({
     const passedCount = testResult?.tests?.filter((t) => t.passed).length ?? 0;
     const totalCount = testResult?.tests?.length ?? 0;
     prompts.push({
-      questionId: "def_edge_verification",
-      anchorType: "test_verification",
-      prompt:
+      id: "def_edge_verification",
+      category: "edge_case",
+      anchorFile: primaryTargetFile,
+      anchorSnippet: primarySnippet,
+      question:
         totalCount > 0
           ? `Verification summary: ${passedCount}/${totalCount} tests passing. Which boundary case or failure mode could still break a naive fix, and how does your solution handle it?`
           : `Automated runner execution was unavailable or not run. How did you manually trace edge cases (empty inputs, undefined fields, tie-breaking, or concurrency) in your changes?`,
+      generatedBy: "deterministic_heuristic",
     });
 
     return prompts;
   })();
+
+  const defensePrompts: DefensePrompt[] =
+    dynamicDefensePrompts && dynamicDefensePrompts.length > 0
+      ? dynamicDefensePrompts
+      : fallbackDefensePrompts;
+
+  const handleOpenSubmitModal = async () => {
+    setIsSubmitModalOpen(true);
+    setDynamicDefensePrompts(fallbackDefensePrompts);
+    if (!sessionId) return;
+
+    const currentFilesMap: Record<string, string> = {};
+    for (const [filePath, fileState] of Object.entries(repoFiles)) {
+      currentFilesMap[filePath] = fileState.content;
+    }
+
+    try {
+      setIsLoadingDefensePrompts(true);
+      const resp = await ApiClient.generateDefensePrompts(
+        sessionId,
+        {
+          currentCode: code,
+          ...(Object.keys(currentFilesMap).length > 0
+            ? { multiFileChanges: currentFilesMap }
+            : {}),
+        },
+        sessionData?.candidateToken
+      );
+      if (resp.prompts && resp.prompts.length > 0) {
+        setDynamicDefensePrompts(resp.prompts);
+      }
+    } catch {
+      // Non-blocking fallback: immediate deterministic prompts remain active
+    } finally {
+      setIsLoadingDefensePrompts(false);
+    }
+  };
 
   // Poll / Refresh budget helper
   const refreshBudget = async () => {
@@ -1189,14 +1239,15 @@ export const AssessmentWorkspace: React.FC<AssessmentWorkspaceProps> = ({
         }
       }
 
-      // Assemble answered diff-anchored post-fix defense responses (LOOP 11.0.2)
+      // Assemble answered diff-anchored post-fix defense responses (LOOP 11.0.2 & 13.0.2)
       const defenseResponsesPayload = defensePrompts
         .map((dp) => ({
-          questionId: dp.questionId,
-          prompt: dp.prompt,
-          answer: (defenseAnswers[dp.questionId] || "").trim(),
-          ...(dp.targetFile ? { targetFile: dp.targetFile } : {}),
-          anchorType: dp.anchorType,
+          questionId: dp.id,
+          prompt: dp.question,
+          answer: (defenseAnswers[dp.id] || "").trim(),
+          ...(dp.anchorFile ? { targetFile: dp.anchorFile } : {}),
+          ...(dp.anchorSnippet ? { anchorSnippet: dp.anchorSnippet } : {}),
+          anchorType: dp.category,
         }))
         .filter((item) => item.answer.length > 0);
 
@@ -1209,6 +1260,7 @@ export const AssessmentWorkspace: React.FC<AssessmentWorkspaceProps> = ({
             finalCode: code,
             technicalExplanation: finalExplanation,
             taskSubmissions,
+            ...(defensePrompts.length > 0 ? { defensePrompts } : {}),
             ...(defenseResponsesPayload.length > 0
               ? { defenseResponses: defenseResponsesPayload }
               : {}),
@@ -1503,7 +1555,7 @@ export const AssessmentWorkspace: React.FC<AssessmentWorkspaceProps> = ({
 
           {/* Final Submit Assessment button */}
           <button
-            onClick={() => setIsSubmitModalOpen(true)}
+            onClick={() => void handleOpenSubmitModal()}
             disabled={isExpired && !inGracePeriod}
             className="flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold transition-colors shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-400 disabled:opacity-50"
           >
@@ -1561,7 +1613,7 @@ export const AssessmentWorkspace: React.FC<AssessmentWorkspaceProps> = ({
             </span>
           </div>
           <button
-            onClick={() => setIsSubmitModalOpen(true)}
+            onClick={() => void handleOpenSubmitModal()}
             className="px-3 py-1 bg-amber-600 hover:bg-amber-500 text-white font-semibold rounded shadow-xs text-xs"
           >
             Submit Solution Now
@@ -1580,7 +1632,7 @@ export const AssessmentWorkspace: React.FC<AssessmentWorkspaceProps> = ({
             </span>
           </div>
           <button
-            onClick={() => setIsSubmitModalOpen(true)}
+            onClick={() => void handleOpenSubmitModal()}
             className="px-3 py-1 bg-rose-600 hover:bg-rose-500 text-white font-semibold rounded shadow-xs text-xs"
           >
             Submit Final Attempt
@@ -2319,7 +2371,7 @@ export const AssessmentWorkspace: React.FC<AssessmentWorkspaceProps> = ({
                 ) : (
                   <button
                     type="button"
-                    onClick={() => setIsSubmitModalOpen(true)}
+                    onClick={() => void handleOpenSubmitModal()}
                     className="w-full py-2.5 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs transition-colors flex items-center justify-center gap-2 shadow-xs cursor-pointer"
                   >
                     <CheckCircle2 className="w-4 h-4" />
@@ -2767,40 +2819,60 @@ export const AssessmentWorkspace: React.FC<AssessmentWorkspaceProps> = ({
               />
             </div>
 
-            {/* Diff-Anchored Post-Fix Defense Questions (LOOP 11.0.2) */}
+            {/* Diff-Anchored Post-Fix Defense Questions (LOOP 11.0.2 & 13.0.2) */}
             <div className="space-y-3 pt-2 border-t border-slate-200 dark:border-gray-800">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-bold text-indigo-700 dark:text-indigo-400 flex items-center gap-1.5">
                   <ShieldCheck className="w-4 h-4" />
                   <span>Diff-Anchored Comprehension Defense</span>
                 </span>
-                <span className="text-[10px] text-slate-400">
-                  Generated from your edited files, AI patch history, and test state
-                </span>
+                {isLoadingDefensePrompts ? (
+                  <span
+                    role="status"
+                    className="inline-flex items-center gap-1 text-[10px] font-semibold text-indigo-600 dark:text-indigo-300"
+                  >
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                    <span>Tailoring questions to your diffs...</span>
+                  </span>
+                ) : (
+                  <span className="text-[10px] text-slate-400">
+                    Generated from your edited files, AI patch history, and test state
+                  </span>
+                )}
               </div>
 
               {defensePrompts.map((dp, idx) => (
                 <div
-                  key={dp.questionId}
+                  key={dp.id}
                   className="p-3 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2 dark:border-gray-800 dark:bg-gray-900/50"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[11px] font-semibold text-slate-800 dark:text-gray-200">
-                      Q{idx + 1}. {dp.prompt}
+                      Q{idx + 1}. {dp.question}
                     </span>
-                    {dp.targetFile && (
-                      <span className="shrink-0 px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 font-mono text-[10px] dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-800">
-                        {dp.targetFile}
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {dp.anchorFile && (
+                        <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 font-mono text-[10px] dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-800">
+                          {dp.anchorFile}
+                        </span>
+                      )}
+                      <span className="px-1.5 py-0.5 rounded bg-slate-200/80 text-slate-700 font-mono text-[9px] uppercase dark:bg-gray-800 dark:text-gray-300">
+                        {dp.generatedBy === "llm" ? "AI Anchored" : "Diff Heuristic"}
                       </span>
-                    )}
+                    </div>
                   </div>
+                  {dp.anchorSnippet && (
+                    <pre className="p-2 rounded-lg bg-slate-900 text-slate-100 font-mono text-[10px] overflow-x-auto max-h-28 border border-slate-800">
+                      <code>{dp.anchorSnippet}</code>
+                    </pre>
+                  )}
                   <textarea
                     rows={2}
-                    value={defenseAnswers[dp.questionId] || ""}
+                    value={defenseAnswers[dp.id] || ""}
                     onChange={(e) =>
                       setDefenseAnswers((prev) => ({
                         ...prev,
-                        [dp.questionId]: e.target.value,
+                        [dp.id]: e.target.value,
                       }))
                     }
                     placeholder="Explain the exact behavior, invariants, and trade-offs of your changes..."

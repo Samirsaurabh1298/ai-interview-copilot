@@ -29,6 +29,7 @@ export class SubmissionRepository {
         serverAcknowledgedRevision: artifact.serverAcknowledgedRevision ?? null,
         finalizedBy: artifact.finalizedBy ?? null,
         multiFileChanges: artifact.multiFileChanges ?? null,
+        defensePrompts: artifact.defensePrompts ?? null,
         defenseResponses: artifact.defenseResponses ?? null,
       });
       return artifact;
@@ -87,6 +88,7 @@ export class SubmissionRepository {
           serverAcknowledgedRevision: artifact.serverAcknowledgedRevision ?? null,
           finalizedBy: artifact.finalizedBy ?? null,
           multiFileChanges: artifact.multiFileChanges ?? null,
+          defensePrompts: artifact.defensePrompts ?? null,
           defenseResponses: artifact.defenseResponses ?? null,
         });
 
@@ -196,6 +198,7 @@ export class SubmissionRepository {
       serverAcknowledgedRevision: row.serverAcknowledgedRevision ?? undefined,
       finalizedBy: (row.finalizedBy as any) ?? undefined,
       multiFileChanges: (row.multiFileChanges as any) ?? undefined,
+      defensePrompts: (row.defensePrompts as any) ?? undefined,
       defenseResponses: (row.defenseResponses as any) ?? undefined,
     };
   }

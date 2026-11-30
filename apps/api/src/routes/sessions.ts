@@ -4,7 +4,9 @@ import {
   CreateSessionRequestSchema,
   UpdateWorkspaceRequestSchema,
   SubmitSessionRequestSchema,
+  DefensePromptSchema,
   DefenseResponseItemSchema,
+  GenerateDefensePromptsRequestSchema,
   TaskSubmissionResultSchema,
 } from "@ai-copilot/contracts";
 import type { AssessmentSessionService } from "../services/session.js";
@@ -25,13 +27,15 @@ import {
 } from "../services/auth.js";
 import type { SubmissionService } from "../services/submission.js";
 import { SubmissionNotFoundError } from "../services/submission.js";
+import type { DefensePromptsService } from "../services/defense-prompts.js";
 
 export const sessionsRoutes: FastifyPluginAsync<{
   sessionService: AssessmentSessionService;
   authService?: AuthService;
   submissionService?: SubmissionService;
+  defensePromptsService?: DefensePromptsService;
 }> = async (fastify, opts) => {
-  const { sessionService, authService, submissionService } = opts;
+  const { sessionService, authService, submissionService, defensePromptsService } = opts;
 
   // 1. Create Assessment Session
   fastify.post("/", async (request, reply) => {
@@ -178,6 +182,18 @@ export const sessionsRoutes: FastifyPluginAsync<{
       });
     }
 
+    let validatedDefensePrompts: z.infer<typeof DefensePromptSchema>[] | undefined;
+    if (rawBody.defensePrompts !== undefined) {
+      const promptParse = z.array(DefensePromptSchema).safeParse(rawBody.defensePrompts);
+      if (!promptParse.success) {
+        return reply.status(400).send({
+          error: "VALIDATION_FAILED",
+          issues: promptParse.error.issues,
+        });
+      }
+      validatedDefensePrompts = promptParse.data;
+    }
+
     let validatedDefenseResponses: z.infer<typeof DefenseResponseItemSchema>[] | undefined;
     if (rawBody.defenseResponses !== undefined) {
       const defParse = z.array(DefenseResponseItemSchema).safeParse(rawBody.defenseResponses);
@@ -216,6 +232,7 @@ export const sessionsRoutes: FastifyPluginAsync<{
           finalCode: parse.data.finalCode,
           technicalExplanation: normalizedBody.explanation,
           ...(validatedTaskSubmissions ? { taskSubmissions: validatedTaskSubmissions } : {}),
+          ...(validatedDefensePrompts ? { defensePrompts: validatedDefensePrompts } : {}),
           ...(validatedDefenseResponses ? { defenseResponses: validatedDefenseResponses } : {}),
         });
 
@@ -255,6 +272,73 @@ export const sessionsRoutes: FastifyPluginAsync<{
       throw err;
     }
   });
+
+  // 4b. Generate Diff-Anchored Post-Fix Defense Prompts (LOOP 13.0.2, server overhead)
+  fastify.post(
+    "/:sessionId/defense-prompts",
+    { preHandler: authService ? [authService.requireAuth()] : [] },
+    async (request, reply) => {
+      const { sessionId } = request.params as { sessionId: string };
+      const parse = GenerateDefensePromptsRequestSchema.safeParse(request.body ?? {});
+      if (!parse.success) {
+        return reply.status(400).send({
+          error: "VALIDATION_FAILED",
+          issues: parse.error.issues,
+        });
+      }
+
+      if (!defensePromptsService) {
+        return reply.status(501).send({
+          error: "DEFENSE_PROMPTS_NOT_CONFIGURED",
+          message: "Dynamic defense prompt generator is not configured on this server.",
+        });
+      }
+
+      try {
+        const session = sessionService.getSession(sessionId);
+        const auth = (request as { auth?: ReturnType<AuthService["parseAuthHeader"]> }).auth;
+        if (authService && auth) {
+          authService.assertTenantAccess(auth, session.organizationId);
+          authService.assertSessionAccess(auth, sessionId);
+        }
+
+        const result = await defensePromptsService.generateDefensePrompts(sessionId, parse.data);
+        return reply.status(200).send(result);
+      } catch (err: unknown) {
+        const errName = (err as any)?.name;
+        if (err instanceof SessionNotFoundError || errName === "SessionNotFoundError") {
+          return reply.status(404).send({
+            error: "SESSION_NOT_FOUND",
+            message: err instanceof Error ? err.message : "Session not found",
+          });
+        }
+        if (isTenantOrAuthForbiddenError(err)) {
+          return reply.status(403).send({
+            error: "FORBIDDEN",
+            message: err instanceof Error ? err.message : "Forbidden",
+          });
+        }
+        if (
+          err instanceof SessionExpiredError ||
+          err instanceof SessionLockedError ||
+          errName === "SessionExpiredError" ||
+          errName === "SessionLockedError"
+        ) {
+          return reply.status(410).send({
+            error: "SESSION_EXPIRED",
+            message: err instanceof Error ? err.message : "Session expired",
+          });
+        }
+        if (err instanceof SessionInvalidStateError || errName === "SessionInvalidStateError") {
+          return reply.status(409).send({
+            error: "INVALID_STATE",
+            message: err instanceof Error ? err.message : "Invalid session state",
+          });
+        }
+        throw err;
+      }
+    }
+  );
 
   // 5b. Retrieve Immutable Submission Artifact (Task 14)
   fastify.get("/:sessionId/submission", async (request, reply) => {

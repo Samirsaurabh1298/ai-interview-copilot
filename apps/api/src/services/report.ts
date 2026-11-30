@@ -301,6 +301,12 @@ export class ReportService {
         },
         technicalIncidentsCount: session.pauseReason ? 1 : (session.totalPausedMs > 0 ? 1 : 0),
       },
+      ...(submissionArtifact.defensePrompts?.length
+        ? { defensePrompts: submissionArtifact.defensePrompts }
+        : {}),
+      ...(submissionArtifact.defenseResponses?.length
+        ? { defenseResponses: submissionArtifact.defenseResponses }
+        : {}),
       verificationSeal,
       generatedAt: new Date(),
     };
@@ -424,6 +430,14 @@ export class ReportService {
   }
 
   public exportReportHtml(report: HiringDecisionReport): string {
+    const escapeHtml = (input: string): string =>
+      input
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+
     const recommendationPill = {
       strong_hire: `<span class="pill pill-green">★ Strong Hire</span>`,
       hire: `<span class="pill pill-green">Hire</span>`,
@@ -463,6 +477,62 @@ export class ReportService {
       `
       )
       .join("");
+
+    const defensePromptById = new Map(
+      (report.defensePrompts ?? []).map((dp) => [dp.id, dp])
+    );
+
+    const defenseSection =
+      (report.defenseResponses && report.defenseResponses.length > 0) ||
+      (report.defensePrompts && report.defensePrompts.length > 0)
+        ? `
+    <div class="section-title">Diff-Anchored Post-Fix Comprehension Defense</div>
+    <div style="display: grid; gap: 12px;">
+      ${
+        report.defenseResponses && report.defenseResponses.length > 0
+          ? report.defenseResponses
+              .map((dr, idx) => {
+                const matchedPrompt = defensePromptById.get(dr.questionId);
+                const snippet = dr.anchorSnippet ?? matchedPrompt?.anchorSnippet ?? "";
+                const target = dr.targetFile ?? matchedPrompt?.anchorFile ?? "";
+                const genBadge = matchedPrompt?.generatedBy
+                  ? `<span class="ev-badge">${escapeHtml(matchedPrompt.generatedBy)}</span>`
+                  : "";
+                return `
+                  <div class="dimension-card">
+                    <div class="dim-header">
+                      <div>
+                        <span class="dim-name">Q${idx + 1}: ${escapeHtml(dr.prompt)}</span>
+                      </div>
+                      <div style="display: flex; gap: 6px; align-items: center;">
+                        ${target ? `<span class="mono" style="background:#eef2ff;color:#3730a3;padding:2px 6px;border-radius:4px;">${escapeHtml(target)}</span>` : ""}
+                        ${genBadge}
+                      </div>
+                    </div>
+                    ${snippet ? `<pre class="mono" style="background:#0f172a;color:#e2e8f0;padding:10px;border-radius:6px;overflow-x:auto;margin:6px 0 8px 0;">${escapeHtml(snippet)}</pre>` : ""}
+                    <p class="dim-rationale" style="margin:0;"><strong>Candidate Defense:</strong> ${escapeHtml(dr.answer)}</p>
+                  </div>
+                `;
+              })
+              .join("")
+          : (report.defensePrompts ?? [])
+              .map(
+                (dp, idx) => `
+                  <div class="dimension-card">
+                    <div class="dim-header">
+                      <span class="dim-name">Q${idx + 1}: ${escapeHtml(dp.question)}</span>
+                      <span class="mono" style="background:#eef2ff;color:#3730a3;padding:2px 6px;border-radius:4px;">${escapeHtml(dp.anchorFile)}</span>
+                    </div>
+                    ${dp.anchorSnippet ? `<pre class="mono" style="background:#0f172a;color:#e2e8f0;padding:10px;border-radius:6px;overflow-x:auto;margin:6px 0 8px 0;">${escapeHtml(dp.anchorSnippet)}</pre>` : ""}
+                    <p class="dim-rationale" style="margin:0;color:var(--muted);">No candidate response recorded.</p>
+                  </div>
+                `
+              )
+              .join("")
+      }
+    </div>
+    `
+        : "";
 
     const signoffs = report.committeeSignoffs.length > 0
       ? report.committeeSignoffs
@@ -791,6 +861,8 @@ export class ReportService {
         </tr>
       </tbody>
     </table>
+
+    ${defenseSection}
 
     <div class="section-title">Reviewer Committee Sign-offs</div>
     <div class="signoffs-grid">${signoffs}</div>
