@@ -6,6 +6,10 @@ import {
   type AssessmentTask,
 } from "@ai-copilot/contracts";
 import { TemplateRepository } from "../repositories/template.repo.js";
+import {
+  FLAGSHIP_CHALLENGES,
+  toFlagshipTemplateSeed,
+} from "../seeds/flagship-challenges.js";
 
 export class TemplateNotFoundError extends Error {
   constructor(message = "Assessment template not found") {
@@ -391,6 +395,7 @@ export class AssessmentTemplateService {
         "testing-verification": 15,
         "explanation-judgment": 10,
       },
+      ...(req.rubricAnchors ? { rubricAnchors: req.rubricAnchors } : {}),
       status: "draft",
       createdByMemberId: memberId,
       createdAt: now,
@@ -400,6 +405,51 @@ export class AssessmentTemplateService {
     orgMap.set(templateId, template);
     this.repo.create(template).catch((err) => {
       console.error("[AssessmentTemplateService] DB template create error:", err);
+    });
+    return template;
+  }
+
+  public listFlagshipTemplates(): AssessmentTemplate[] {
+    return FLAGSHIP_CHALLENGES.map((spec) =>
+      toFlagshipTemplateSeed(spec, "flagship_catalog")
+    );
+  }
+
+  public cloneFlagshipTemplate(
+    orgId: string,
+    slug: string,
+    memberId?: string
+  ): AssessmentTemplate {
+    const normalizedSlug = slug.toLowerCase().trim();
+    const spec = FLAGSHIP_CHALLENGES.find((c) => c.slug === normalizedSlug);
+    if (!spec) {
+      throw new TemplateNotFoundError(
+        `Flagship challenge '${slug}' not found in catalog`
+      );
+    }
+
+    let orgMap = this.templatesByOrg.get(orgId);
+    if (!orgMap) {
+      this.seedDefaultTemplate(orgId);
+      orgMap = this.templatesByOrg.get(orgId)!;
+    }
+
+    // If org already has this flagship slug, return it cleanly (idempotent import)
+    for (const existing of orgMap.values()) {
+      if (existing.slug === normalizedSlug) {
+        return existing;
+      }
+    }
+
+    const template = toFlagshipTemplateSeed(spec, orgId);
+    template.id = `tmpl_${spec.slug}_${Date.now().toString(36)}`;
+    if (memberId) {
+      template.createdByMemberId = memberId;
+    }
+
+    orgMap.set(template.id, template);
+    this.repo.create(template).catch((err) => {
+      console.error("[AssessmentTemplateService] DB flagship clone error:", err);
     });
     return template;
   }

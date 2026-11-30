@@ -199,6 +199,7 @@ export const CompanyDashboard: React.FC<CompanyDashboardProps> = ({
   const [organizations, setOrganizations] = useState<Organization[]>([]);
   const [selectedOrg, setSelectedOrg] = useState<Organization | null>(null);
   const [templates, setTemplates] = useState<AssessmentTemplate[]>([]);
+  const [flagshipTemplates, setFlagshipTemplates] = useState<AssessmentTemplate[]>([]);
   const [selectedTemplate, setSelectedTemplate] = useState<AssessmentTemplate | null>(null);
   const [isStudioOpen, setIsStudioOpen] = useState(false);
   const [studioTemplateToEdit, setStudioTemplateToEdit] = useState<AssessmentTemplate | null>(null);
@@ -361,8 +362,12 @@ export const CompanyDashboard: React.FC<CompanyDashboardProps> = ({
     try {
       setIsLoading(true);
       setError(null);
-      const data = await ApiClient.getTemplates(orgId);
+      const [data, flagshipData] = await Promise.all([
+        ApiClient.getTemplates(orgId),
+        ApiClient.listFlagshipTemplates().catch(() => ({ templates: [], total: 0 })),
+      ]);
       setTemplates(data.templates);
+      setFlagshipTemplates(flagshipData.templates);
       if (data.templates.length > 0) {
         setSelectedTemplate(data.templates[0]!);
       } else {
@@ -372,6 +377,26 @@ export const CompanyDashboard: React.FC<CompanyDashboardProps> = ({
       setError(err instanceof Error ? err.message : "Failed to load assessment templates");
     } finally {
       setIsLoading(false);
+    }
+  };
+
+  const handleImportFlagshipTemplate = async (slug: string) => {
+    if (!selectedOrg) return;
+    try {
+      setError(null);
+      const imported = await ApiClient.cloneFlagshipTemplate(
+        selectedOrg.id,
+        slug,
+        activeJwtToken || undefined
+      );
+      setTemplates((prev) =>
+        prev.some((t) => t.id === imported.id) ? prev : [...prev, imported]
+      );
+      setSelectedTemplate(imported);
+      setSuccessMessage(`Imported flagship template: ${imported.title}`);
+      setTimeout(() => setSuccessMessage(null), 4000);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Failed to import flagship template");
     }
   };
 
@@ -1367,6 +1392,42 @@ describe("useDebouncedFetch verification suite", () => {
                     </div>
                   );
                 })}
+
+                {flagshipTemplates.length > 0 && (
+                  <div className="p-3 bg-slate-50/80 dark:bg-gray-900/50 space-y-2 border-t border-slate-200 dark:border-gray-800">
+                    <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-indigo-700 dark:text-indigo-400">
+                      <span>Flagship Multi-File Catalog</span>
+                      <span>{flagshipTemplates.length}</span>
+                    </div>
+                    <div className="space-y-1.5">
+                      {flagshipTemplates.map((ft) => {
+                        const alreadyAdded = templates.some((t) => t.slug === ft.slug);
+                        return (
+                          <div
+                            key={ft.id}
+                            className="p-2 rounded-lg border border-slate-200 dark:border-gray-800 bg-white dark:bg-[#0d131f] flex items-center justify-between gap-2 text-[11px]"
+                          >
+                            <div className="min-w-0">
+                              <div className="font-semibold text-slate-900 dark:text-white truncate">
+                                {ft.title}
+                              </div>
+                              <div className="text-[10px] text-slate-500 dark:text-gray-400">
+                                {ft.language} • {ft.difficulty}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => void handleImportFlagshipTemplate(ft.slug)}
+                              className="shrink-0 px-2 py-1 rounded bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/60 dark:text-indigo-300 dark:border-indigo-700 text-[10px] font-semibold"
+                            >
+                              {alreadyAdded ? "Open" : "Import"}
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
 

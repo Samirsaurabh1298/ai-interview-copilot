@@ -9,6 +9,10 @@ import type {
   ProgrammingLanguage,
   RubricDimensionId,
 } from "@ai-copilot/contracts";
+import {
+  FLAGSHIP_CHALLENGES,
+  toFlagshipPracticeChallenge,
+} from "../seeds/flagship-challenges.js";
 
 export class PracticeStudioService {
   private challenges: Map<string, PracticeChallenge> = new Map();
@@ -1211,6 +1215,7 @@ test("clamps oversized coupon discounts at 0 cents and rounds integer cents", ()
         simulatedAiBudgetUsd: 0.25,
         tags: ["typescript", "multi-file", "comprehension", "rollback", "weak-ai"],
       },
+      ...FLAGSHIP_CHALLENGES.map(toFlagshipPracticeChallenge),
     ];
 
     for (const challenge of catalog) {

@@ -8,6 +8,14 @@ export type ChallengeDifficulty = z.infer<typeof ChallengeDifficultySchema>;
 export const TemplateStatusSchema = z.enum(["draft", "published", "archived"]);
 export type TemplateStatus = z.infer<typeof TemplateStatusSchema>;
 
+export const RubricLevelAnchorMapSchema = z.object({
+  "1": z.string(),
+  "2": z.string(),
+  "3": z.string(),
+  "4": z.string(),
+});
+export type RubricLevelAnchorMap = z.infer<typeof RubricLevelAnchorMapSchema>;
+
 export const AssessmentTemplateSchema = z.object({
   id: z.string(),
   organizationId: z.string(),
@@ -16,7 +24,7 @@ export const AssessmentTemplateSchema = z.object({
   description: z.string().min(10),
   targetRole: z.string().min(2).max(80),
   difficulty: ChallengeDifficultySchema.default("mid"),
-  language: z.enum(["typescript", "javascript", "python"]).default("typescript"),
+  language: z.enum(["typescript", "javascript", "python", "go"]).default("typescript"),
   durationMinutes: z.number().int().min(15).max(240).default(60),
   attemptDurationMinutes: z.number().int().min(15).max(360).default(90),
   submissionDeadlineDays: z.number().int().min(1).max(30).default(7),
@@ -45,6 +53,7 @@ export const AssessmentTemplateSchema = z.object({
       "testing-verification": 15,
       "explanation-judgment": 10,
     }),
+  rubricAnchors: z.record(z.string(), RubricLevelAnchorMapSchema).optional(),
   status: TemplateStatusSchema.default("draft"),
   createdByMemberId: z.string().optional(),
   createdAt: z.coerce.date().default(() => new Date()),
@@ -64,7 +73,7 @@ export const CreateTemplateRequestSchema = z.object({
   description: z.string().min(10),
   targetRole: z.string().min(2).max(80),
   difficulty: ChallengeDifficultySchema.optional().default("mid"),
-  language: z.enum(["typescript", "javascript", "python"]).optional().default("typescript"),
+  language: z.enum(["typescript", "javascript", "python", "go"]).optional().default("typescript"),
   durationMinutes: z.number().int().min(15).max(240).optional().default(60),
   attemptDurationMinutes: z.number().int().min(15).max(360).optional().default(90),
   submissionDeadlineDays: z.number().int().min(1).max(30).optional().default(7),
@@ -75,6 +84,7 @@ export const CreateTemplateRequestSchema = z.object({
   tasks: z.array(AssessmentTaskSchema).optional().default([]),
   toolPolicy: ToolPolicySchema.optional(),
   rubricDimensionWeights: z.record(z.string(), z.number().min(1).max(30)).optional(),
+  rubricAnchors: z.record(z.string(), RubricLevelAnchorMapSchema).optional(),
 });
 export type CreateTemplateRequest = z.input<typeof CreateTemplateRequestSchema>;
 export type CreateTemplateOutput = z.infer<typeof CreateTemplateRequestSchema>;
@@ -84,7 +94,7 @@ export const UpdateTemplateRequestSchema = z.object({
   description: z.string().min(10).optional(),
   targetRole: z.string().min(2).max(80).optional(),
   difficulty: ChallengeDifficultySchema.optional(),
-  language: z.enum(["typescript", "javascript", "python"]).optional(),
+  language: z.enum(["typescript", "javascript", "python", "go"]).optional(),
   durationMinutes: z.number().int().min(15).max(240).optional(),
   attemptDurationMinutes: z.number().int().min(15).max(360).optional(),
   submissionDeadlineDays: z.number().int().min(1).max(30).optional(),

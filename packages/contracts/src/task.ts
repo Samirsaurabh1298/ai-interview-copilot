@@ -219,6 +219,9 @@ export const RepositoryTaskConfigSchema = z.object({
     )
     .default([]),
   verificationTestCode: z.string().min(1, "Verification test suite is required"),
+  hiddenTestCode: z.string().optional(),
+  solutionCode: z.string().optional(),
+  flawedJuniorTrap: z.string().optional(),
   acceptanceCriteria: z.array(z.string()).default([]),
   permittedDocumentationUrls: z.array(z.string()).default([]),
 });
@@ -359,6 +362,9 @@ export function scrubTaskForCandidate(task: AssessmentTask): AssessmentTask {
     const rConfig = scrubbed.config as RepositoryTaskConfig;
     if (rConfig) {
       rConfig.verificationTestCode = "// Acceptance criteria tests will execute in isolated sandbox.";
+      delete (rConfig as any).hiddenTestCode;
+      delete (rConfig as any).solutionCode;
+      delete (rConfig as any).flawedJuniorTrap;
     }
   }
 

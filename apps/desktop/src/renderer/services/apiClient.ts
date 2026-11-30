@@ -60,7 +60,7 @@ import type {
   CreateProctorIncidentRequest,
 } from "@ai-copilot/contracts";
 
-const API_BASE_URL = "http://localhost:4000/api/v1";
+let API_BASE_URL = "http://localhost:4000/api/v1";
 
 export class ApiClient {
   public static async checkHealth(): Promise<boolean> {
@@ -1122,6 +1122,46 @@ export class ApiClient {
       throw new Error(err.message || "Failed to fetch proctor incidents");
     }
     return (await res.json()) as { incidents: IntegrityIncident[] };
+  }
+
+  public static setBaseUrl(url: string): void {
+    API_BASE_URL = url.replace(/\/$/, "");
+  }
+
+  public static getBaseUrl(): string {
+    return API_BASE_URL;
+  }
+
+  public static async listFlagshipTemplates(): Promise<{
+    templates: AssessmentTemplate[];
+    total: number;
+  }> {
+    const res = await fetch(`${API_BASE_URL}/templates/flagship`);
+    if (!res.ok) {
+      const err = (await res.json().catch(() => ({}))) as { message?: string };
+      throw new Error(err.message || "Failed to load flagship templates");
+    }
+    return (await res.json()) as { templates: AssessmentTemplate[]; total: number };
+  }
+
+  public static async cloneFlagshipTemplate(
+    organizationId: string,
+    slug: string,
+    token?: string
+  ): Promise<AssessmentTemplate> {
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (token) headers["Authorization"] = `Bearer ${token}`;
+
+    const res = await fetch(`${API_BASE_URL}/templates/flagship/${encodeURIComponent(slug)}/clone`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ organizationId }),
+    });
+    if (!res.ok) {
+      const err = (await res.json().catch(() => ({}))) as { message?: string };
+      throw new Error(err.message || "Failed to import flagship template");
+    }
+    return (await res.json()) as AssessmentTemplate;
   }
 
   public static async resolveProctorIncident(

@@ -8,7 +8,7 @@ export const AssessmentVersionSnapshotSchema = z.object({
   description: z.string(),
   targetRole: z.string(),
   difficulty: ChallengeDifficultySchema,
-  language: z.enum(["typescript", "javascript", "python"]),
+  language: z.enum(["typescript", "javascript", "python", "go"]),
   durationMinutes: z.number(),
   attemptDurationMinutes: z.number().default(90),
   submissionDeadlineDays: z.number().default(7),
