@@ -19,6 +19,7 @@ export const SessionEventTypeSchema = z.enum([
   "session_auto_finalized_by_server",
   "session_stuck_finalization_recovered",
   "session_terminated",
+  "accommodation_applied",
 ]);
 export type SessionEventType = z.infer<typeof SessionEventTypeSchema>;
 

@@ -71,9 +71,11 @@ export const sessionsRoutes: FastifyPluginAsync<{
     try {
       const session = sessionService.getSession(sessionId);
 
+      let callerRole: string | undefined;
       if (authService && request.headers.authorization) {
         const auth = authService.parseAuthHeader(request.headers.authorization);
         authService.assertTenantAccess(auth, session.organizationId);
+        callerRole = auth.role;
         // Candidate token scoping: candidate can only view their own session
         if (auth.role === "candidate" && auth.sessionId !== sessionId) {
           return reply.status(403).send({
@@ -81,6 +83,16 @@ export const sessionsRoutes: FastifyPluginAsync<{
             message: "Candidate token is not authorized to access this session",
           });
         }
+      }
+
+      if (callerRole === "reviewer" || callerRole === "interviewer") {
+        // Strict blind-reviewer isolation: never reveal extra-time accommodations
+        const {
+          accommodationMultiplier: _m,
+          accommodationApplied: _a,
+          ...blindSession
+        } = session;
+        return reply.status(200).send(blindSession);
       }
 
       return reply.status(200).send(session);

@@ -23,6 +23,7 @@ export const organizations = pgTable(
     slug: varchar("slug", { length: 50 }).notNull().unique(),
     name: varchar("name", { length: 100 }).notNull(),
     plan: varchar("plan", { length: 20 }).notNull().default("pilot"),
+    dataRetentionDays: integer("data_retention_days").notNull().default(90),
     settings: jsonb("settings").notNull().default({}),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -146,6 +147,10 @@ export const candidateInvitations = pgTable(
     candidateName: varchar("candidate_name", { length: 100 }).notNull(),
     invitationToken: varchar("invitation_token", { length: 128 }).notNull().unique(),
     status: varchar("status", { length: 20 }).notNull().default("pending"),
+    accommodationMultiplier: numeric("accommodation_multiplier", { precision: 4, scale: 2 })
+      .notNull()
+      .default("1.00"),
+    accommodationNote: text("accommodation_note"),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
     sessionId: varchar("session_id", { length: 128 }),
     invitedByMemberId: varchar("invited_by_member_id", { length: 128 }),
@@ -193,6 +198,11 @@ export const assessmentSessions = pgTable(
     terminationReason: text("termination_reason"),
     durationMinutes: integer("duration_minutes").notNull().default(60),
     gracePeriodSeconds: integer("grace_period_seconds").notNull().default(60),
+    accommodationMultiplier: numeric("accommodation_multiplier", { precision: 4, scale: 2 })
+      .notNull()
+      .default("1.00"),
+    accommodationApplied: boolean("accommodation_applied").notNull().default(false),
+    disclosureReceiptId: varchar("disclosure_receipt_id", { length: 128 }),
     allocatedAiBudgetUsd: numeric("allocated_ai_budget_usd", { precision: 6, scale: 4 }).notNull().default("0.2500"),
     consumedAiBudgetUsd: numeric("consumed_ai_budget_usd", { precision: 8, scale: 5 }).notNull().default("0.00000"),
     toolPolicy: jsonb("tool_policy").notNull(),
@@ -469,6 +479,59 @@ export const revokedTokens = pgTable(
     revokedAt: timestamp("revoked_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [index("idx_revoked_tokens_expires").on(table.expiresAt)]
+);
+
+// ==============================================================================
+// 18. AI Disclosure Receipts Table (LOOP 14.0.1 EU AI Act Article 50)
+// ==============================================================================
+export const disclosureReceipts = pgTable(
+  "disclosure_receipts",
+  {
+    id: varchar("id", { length: 128 }).primaryKey(),
+    organizationId: varchar("organization_id", { length: 128 })
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    invitationId: varchar("invitation_id", { length: 128 })
+      .notNull()
+      .references(() => candidateInvitations.id, { onDelete: "cascade" }),
+    sessionId: varchar("session_id", { length: 128 }),
+    candidateEmail: varchar("candidate_email", { length: 255 }).notNull(),
+    candidateName: varchar("candidate_name", { length: 100 }).notNull(),
+    policyVersionId: varchar("policy_version_id", { length: 128 }).notNull(),
+    disclosedAiMode: varchar("disclosed_ai_mode", { length: 40 }).notNull(),
+    employerHumanReviewNotice: text("employer_human_review_notice").notNull(),
+    employerNoticeHash: char("employer_notice_hash", { length: 64 }).notNull(),
+    receiptSignature: char("receipt_signature", { length: 64 }).notNull(),
+    consentedAt: timestamp("consented_at", { withTimezone: true }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index("idx_disclosure_receipts_org").on(table.organizationId),
+    index("idx_disclosure_receipts_invitation").on(table.invitationId),
+    index("idx_disclosure_receipts_session").on(table.sessionId),
+  ]
+);
+
+// ==============================================================================
+// 19. Retention Purge Audit Logs Table (LOOP 14.0.1 GDPR/DPDP Automation)
+// ==============================================================================
+export const retentionPurgeLogs = pgTable(
+  "retention_purge_logs",
+  {
+    id: varchar("id", { length: 128 }).primaryKey(),
+    organizationId: varchar("organization_id", { length: 128 })
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    retentionDays: integer("retention_days").notNull(),
+    purgedSessionsCount: integer("purged_sessions_count").notNull().default(0),
+    cutoffTimestamp: timestamp("cutoff_timestamp", { withTimezone: true }).notNull(),
+    triggeredBy: varchar("triggered_by", { length: 30 }).notNull().default("scheduled_sweeper"),
+    executedAt: timestamp("executed_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index("idx_retention_purge_logs_org").on(table.organizationId),
+    index("idx_retention_purge_logs_executed").on(table.executedAt),
+  ]
 );
 
 

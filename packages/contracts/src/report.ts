@@ -2,6 +2,7 @@ import { z } from "zod";
 import { RubricDimensionIdSchema, RubricRatingAnchorSchema } from "./assessment.js";
 import { HiringRecommendationSchema, ReviewerEvaluationSchema } from "./calibration.js";
 import { DefensePromptSchema, DefenseResponseItemSchema } from "./submission.js";
+import { DisclosureReceiptSchema } from "./compliance.js";
 
 // ==============================================================================
 // Evidence Citation Contract
@@ -133,6 +134,9 @@ export const HiringDecisionReportSchema = z.object({
   // Post-Fix Technical Comprehension Defense (LOOP 13.0.2)
   defensePrompts: z.array(DefensePromptSchema).optional(),
   defenseResponses: z.array(DefenseResponseItemSchema).optional(),
+
+  // Cryptographic AI Disclosure Receipt (LOOP 14.0.1 / EU AI Act Art. 50)
+  disclosureReceipt: DisclosureReceiptSchema.optional(),
 
   // Tamper-Evident Seal
   verificationSeal: TamperVerificationSealSchema,

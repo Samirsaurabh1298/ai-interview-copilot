@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { DataRetentionDaysSchema } from "./compliance.js";
 
 export const OrganizationPlanSchema = z.enum(["pilot", "standard", "enterprise"]);
 export type OrganizationPlan = z.infer<typeof OrganizationPlanSchema>;
@@ -28,6 +29,7 @@ export const OrganizationSchema = z.object({
   slug: z.string().min(2).max(50).regex(/^[a-z0-9-]+$/, "Slug must be lowercase alphanumeric with hyphens"),
   name: z.string().min(2).max(100),
   plan: OrganizationPlanSchema.default("pilot"),
+  dataRetentionDays: DataRetentionDaysSchema.default(90),
   settings: OrganizationSettingsSchema.default({}),
   createdAt: z.coerce.date().default(() => new Date()),
   updatedAt: z.coerce.date().default(() => new Date()),
@@ -60,6 +62,7 @@ export const CreateOrganizationRequestSchema = z.object({
   ownerEmail: z.string().email(),
   ownerName: z.string().min(1),
   plan: OrganizationPlanSchema.optional().default("pilot"),
+  dataRetentionDays: DataRetentionDaysSchema.optional(),
 });
 export type CreateOrganizationRequest = z.infer<typeof CreateOrganizationRequestSchema>;
 

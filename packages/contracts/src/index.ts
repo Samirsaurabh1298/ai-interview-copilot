@@ -26,4 +26,5 @@ export * from "./capture.js";
 export * from "./integrity.js";
 export * from "./runtime-policy.js";
 export * from "./zip-import.js";
+export * from "./compliance.js";
 

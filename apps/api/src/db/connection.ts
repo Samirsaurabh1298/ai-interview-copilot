@@ -111,6 +111,7 @@ async function ensureSchema(db: AppDatabase): Promise<void> {
       slug VARCHAR(50) UNIQUE NOT NULL,
       name VARCHAR(100) NOT NULL,
       plan VARCHAR(20) NOT NULL DEFAULT 'pilot',
+      data_retention_days INTEGER NOT NULL DEFAULT 90,
       settings JSONB NOT NULL DEFAULT '{}'::jsonb,
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -194,6 +195,8 @@ async function ensureSchema(db: AppDatabase): Promise<void> {
       candidate_name VARCHAR(100) NOT NULL,
       invitation_token VARCHAR(128) UNIQUE NOT NULL,
       status VARCHAR(20) NOT NULL DEFAULT 'pending',
+      accommodation_multiplier NUMERIC(4, 2) NOT NULL DEFAULT 1.00,
+      accommodation_note TEXT,
       expires_at TIMESTAMPTZ NOT NULL,
       session_id VARCHAR(128),
       invited_by_member_id VARCHAR(128),
@@ -228,6 +231,9 @@ async function ensureSchema(db: AppDatabase): Promise<void> {
       termination_reason TEXT,
       duration_minutes INTEGER NOT NULL DEFAULT 60,
       grace_period_seconds INTEGER NOT NULL DEFAULT 60,
+      accommodation_multiplier NUMERIC(4, 2) NOT NULL DEFAULT 1.00,
+      accommodation_applied BOOLEAN NOT NULL DEFAULT FALSE,
+      disclosure_receipt_id VARCHAR(128),
       allocated_ai_budget_usd NUMERIC(6, 4) NOT NULL DEFAULT 0.2500,
       consumed_ai_budget_usd NUMERIC(8, 5) NOT NULL DEFAULT 0.00000,
       tool_policy JSONB NOT NULL,
@@ -426,6 +432,47 @@ async function ensureSchema(db: AppDatabase): Promise<void> {
     );
 
     CREATE INDEX IF NOT EXISTS idx_revoked_tokens_expires ON revoked_tokens (expires_at);
+
+    -- LOOP 14.0.1 Regulatory Compliance Migrations & Tables
+    ALTER TABLE organizations ADD COLUMN IF NOT EXISTS data_retention_days INTEGER NOT NULL DEFAULT 90;
+    ALTER TABLE candidate_invitations ADD COLUMN IF NOT EXISTS accommodation_multiplier NUMERIC(4, 2) NOT NULL DEFAULT 1.00;
+    ALTER TABLE candidate_invitations ADD COLUMN IF NOT EXISTS accommodation_note TEXT;
+    ALTER TABLE assessment_sessions ADD COLUMN IF NOT EXISTS accommodation_multiplier NUMERIC(4, 2) NOT NULL DEFAULT 1.00;
+    ALTER TABLE assessment_sessions ADD COLUMN IF NOT EXISTS accommodation_applied BOOLEAN NOT NULL DEFAULT FALSE;
+    ALTER TABLE assessment_sessions ADD COLUMN IF NOT EXISTS disclosure_receipt_id VARCHAR(128);
+
+    CREATE TABLE IF NOT EXISTS disclosure_receipts (
+      id VARCHAR(128) PRIMARY KEY,
+      organization_id VARCHAR(128) NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+      invitation_id VARCHAR(128) NOT NULL REFERENCES candidate_invitations(id) ON DELETE CASCADE,
+      session_id VARCHAR(128),
+      candidate_email VARCHAR(255) NOT NULL,
+      candidate_name VARCHAR(100) NOT NULL,
+      policy_version_id VARCHAR(128) NOT NULL,
+      disclosed_ai_mode VARCHAR(40) NOT NULL,
+      employer_human_review_notice TEXT NOT NULL,
+      employer_notice_hash CHAR(64) NOT NULL,
+      receipt_signature CHAR(64) NOT NULL,
+      consented_at TIMESTAMPTZ NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_disclosure_receipts_org ON disclosure_receipts (organization_id);
+    CREATE INDEX IF NOT EXISTS idx_disclosure_receipts_invitation ON disclosure_receipts (invitation_id);
+    CREATE INDEX IF NOT EXISTS idx_disclosure_receipts_session ON disclosure_receipts (session_id);
+
+    CREATE TABLE IF NOT EXISTS retention_purge_logs (
+      id VARCHAR(128) PRIMARY KEY,
+      organization_id VARCHAR(128) NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+      retention_days INTEGER NOT NULL,
+      purged_sessions_count INTEGER NOT NULL DEFAULT 0,
+      cutoff_timestamp TIMESTAMPTZ NOT NULL,
+      triggered_by VARCHAR(30) NOT NULL DEFAULT 'scheduled_sweeper',
+      executed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_retention_purge_logs_org ON retention_purge_logs (organization_id);
+    CREATE INDEX IF NOT EXISTS idx_retention_purge_logs_executed ON retention_purge_logs (executed_at);
   `;
 
   if (pgliteInstance) {
@@ -458,6 +505,8 @@ export async function verifyProductionSchema(db: AppDatabase): Promise<void> {
     "auth_rate_limits",
     "runner_execution_jobs",
     "revoked_tokens",
+    "disclosure_receipts",
+    "retention_purge_logs",
   ];
 
   const tablesResult = await db.execute(
@@ -487,6 +536,12 @@ export async function verifyProductionSchema(db: AppDatabase): Promise<void> {
     ["submission_artifacts", "multi_file_changes"],
     ["submission_artifacts", "defense_prompts"],
     ["submission_artifacts", "defense_responses"],
+    ["organizations", "data_retention_days"],
+    ["candidate_invitations", "accommodation_multiplier"],
+    ["candidate_invitations", "accommodation_note"],
+    ["assessment_sessions", "accommodation_multiplier"],
+    ["assessment_sessions", "accommodation_applied"],
+    ["assessment_sessions", "disclosure_receipt_id"],
   ];
 
   const colsResult = await db.execute(

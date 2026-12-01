@@ -196,6 +196,8 @@ export const AssessmentWorkspace: React.FC<AssessmentWorkspaceProps> = ({
   const [sessionId, setSessionId] = useState<string>(
     () => sessionData?.sessionId || `sess_${Date.now().toString(36)}`
   );
+  const [devCandidateToken, setDevCandidateToken] = useState<string | undefined>(undefined);
+  const effectiveCandidateToken = sessionData?.candidateToken ?? devCandidateToken;
   const [candidateId] = useState(
     () => sessionData?.invitation.candidateName || "cand_frontend_pilot_1"
   );
@@ -224,7 +226,7 @@ export const AssessmentWorkspace: React.FC<AssessmentWorkspaceProps> = ({
   const [appliedNotice, setAppliedNotice] = useState<string | null>(null);
 
   // LOOP 6: Multi-Task Architecture
-  const [tasks] = useState<AssessmentTask[]>(() => {
+  const [tasks, setTasks] = useState<AssessmentTask[]>(() => {
     if (sessionData?.tasks && sessionData.tasks.length > 0) {
       return sessionData.tasks;
     }
@@ -620,7 +622,7 @@ export const AssessmentWorkspace: React.FC<AssessmentWorkspaceProps> = ({
             ? { multiFileChanges: currentFilesMap }
             : {}),
         },
-        sessionData?.candidateToken
+        effectiveCandidateToken
       );
       if (resp.prompts && resp.prompts.length > 0) {
         setDynamicDefensePrompts(resp.prompts);
@@ -649,7 +651,7 @@ export const AssessmentWorkspace: React.FC<AssessmentWorkspaceProps> = ({
     }
   };
 
-  // Bootstrap backend session in dev mode if not launched via invite
+  // Bootstrap authenticated demo session + candidate JWT in standalone preview mode
   useEffect(() => {
     if (sessionData) return;
 
@@ -661,19 +663,100 @@ export const AssessmentWorkspace: React.FC<AssessmentWorkspaceProps> = ({
         if (!orgId) return;
 
         const { templates } = await ApiClient.getTemplates(orgId);
-        const templateId = templates?.[0]?.id;
-        if (!templateId) return;
+        const template = templates?.[0];
+        if (!template) return;
 
-        const session = await ApiClient.createSession({
-          organizationId: orgId,
-          templateId,
-          candidateEmail: "candidate@demo.acme",
-          candidateName: "Alex Mercer",
-          durationMinutes: 60,
-        });
+        // Obtain dev member token to provision a real authenticated candidate session
+        let memberToken: string | undefined;
+        try {
+          const { members } = await ApiClient.getMembers(orgId);
+          const actorEmail =
+            members.find((m) => m.role === "owner" || m.role === "admin")?.email ||
+            "lead@acme.corp";
+          const login = await ApiClient.loginMember(orgId, actorEmail);
+          memberToken = login.token;
+        } catch {
+          // Demo token route may be disabled in non-dev environments
+        }
 
-        if (isMounted) {
-          setSessionId(session.id);
+        const session = await ApiClient.createSession(
+          {
+            organizationId: orgId,
+            templateId: template.id,
+            candidateEmail: "candidate@demo.acme",
+            candidateName: "Alex Mercer",
+            durationMinutes: template.attemptDurationMinutes ?? template.durationMinutes ?? 60,
+          },
+          memberToken
+        );
+
+        let issuedCandToken: string | undefined;
+        if (memberToken) {
+          try {
+            const candAuth = await ApiClient.createCandidateToken(
+              {
+                organizationId: orgId,
+                sessionId: session.id,
+                candidateId: "Alex Mercer",
+                candidateEmail: "candidate@demo.acme",
+                validitySeconds: (session.durationMinutes ?? 60) * 60,
+              },
+              memberToken
+            );
+            issuedCandToken = candAuth.token;
+          } catch {
+            // Ignored
+          }
+        }
+
+        if (!isMounted) return;
+
+        if (template.tasks && template.tasks.length > 0) {
+          setTasks(template.tasks);
+          const preferredIdx = template.tasks.findIndex(
+            (t) => t.type === "repository_task" || t.type === "coding_challenge"
+          );
+          if (preferredIdx >= 0) {
+            setActiveTaskIndex(preferredIdx);
+          }
+
+          const nextRepoFiles: Record<string, { content: string; isReadOnly?: boolean }> = {};
+          const nextTaskCodes: Record<string, string> = {};
+          let nextPrimaryRepoFile = "";
+
+          for (const t of template.tasks) {
+            if (t.type === "repository_task" && Array.isArray(t.config?.fileTree)) {
+              for (const f of t.config.fileTree) {
+                nextRepoFiles[f.path] = { content: f.content, isReadOnly: f.isReadOnly };
+              }
+              if (!nextPrimaryRepoFile) {
+                nextPrimaryRepoFile =
+                  t.config?.primaryFilePath ||
+                  t.config?.primaryFileToEdit ||
+                  t.config.fileTree[0]?.path ||
+                  "";
+              }
+            } else if (t.type === "coding_challenge" && t.config?.starterCode) {
+              nextTaskCodes[t.id] = t.config.starterCode;
+            }
+          }
+
+          if (Object.keys(nextRepoFiles).length > 0) {
+            setRepoFiles(nextRepoFiles);
+            if (nextPrimaryRepoFile) {
+              setActiveRepoFilePath(nextPrimaryRepoFile);
+              setCode(nextRepoFiles[nextPrimaryRepoFile]?.content || template.starterCode);
+            }
+          }
+          if (Object.keys(nextTaskCodes).length > 0) {
+            setTaskCodes((prev) => ({ ...nextTaskCodes, ...prev }));
+          }
+        }
+
+        setSessionId(session.id);
+        if (issuedCandToken) {
+          setDevCandidateToken(issuedCandToken);
+        } else {
           telemetryRef.current?.updateSession(session.id);
         }
       } catch (err) {
@@ -691,7 +774,7 @@ export const AssessmentWorkspace: React.FC<AssessmentWorkspaceProps> = ({
   const telemetryRef = useRef<TelemetryClient | null>(null);
 
   useEffect(() => {
-    const client = new TelemetryClient(sessionId, sessionData?.candidateToken);
+    const client = new TelemetryClient(sessionId, effectiveCandidateToken);
     telemetryRef.current = client;
 
     client.record(
@@ -745,7 +828,7 @@ export const AssessmentWorkspace: React.FC<AssessmentWorkspaceProps> = ({
       window.removeEventListener("paste", handlePaste);
       client.destroy();
     };
-  }, [sessionId, sessionData?.candidateToken]);
+  }, [sessionId, effectiveCandidateToken]);
 
   // Smooth local countdown timer calibrated against server-authoritative deadline (Criterion 5)
   // Local countdown timer driven by centralized lifecycle reducer (Criterion 5)
@@ -763,7 +846,7 @@ export const AssessmentWorkspace: React.FC<AssessmentWorkspaceProps> = ({
     let isMounted = true;
     const recoverSessionSnapshot = async () => {
       try {
-        const sess = await ApiClient.getSession(sessionId, sessionData?.candidateToken);
+        const sess = await ApiClient.getSession(sessionId, effectiveCandidateToken);
         if (!isMounted) return;
         if (sess?.workspaceSnapshot?.currentCode && sess.workspaceSnapshot.currentCode.trim().length > 0) {
           setCode(sess.workspaceSnapshot.currentCode);
@@ -783,7 +866,7 @@ export const AssessmentWorkspace: React.FC<AssessmentWorkspaceProps> = ({
     return () => {
       isMounted = false;
     };
-  }, [sessionId, sessionData?.candidateToken]);
+  }, [sessionId, effectiveCandidateToken]);
 
   // Server-authoritative heartbeat every 5 seconds (Reconciliation & Sync)
   useEffect(() => {
@@ -839,12 +922,16 @@ export const AssessmentWorkspace: React.FC<AssessmentWorkspaceProps> = ({
     try {
       setIsAutosaving(true);
       const mutationId = `mut_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
-      const res = await ApiClient.autosaveWorkspace(sessionId, {
-        code: currentCode,
-        testResults,
-        baseRevision: baseRevisionRef.current,
-        clientMutationId: mutationId,
-      });
+      const res = await ApiClient.autosaveWorkspace(
+        sessionId,
+        {
+          code: currentCode,
+          testResults,
+          baseRevision: baseRevisionRef.current,
+          clientMutationId: mutationId,
+        },
+        effectiveCandidateToken
+      );
       if (res.revision !== undefined) {
         baseRevisionRef.current = res.revision;
       }
@@ -920,7 +1007,7 @@ export const AssessmentWorkspace: React.FC<AssessmentWorkspaceProps> = ({
           timeoutMs: 4000,
           memoryLimitMb: 128,
         },
-        sessionData?.candidateToken
+        effectiveCandidateToken
       );
       setTestResult(result);
       performAutosave(targetCode, result.tests);
@@ -1034,7 +1121,7 @@ export const AssessmentWorkspace: React.FC<AssessmentWorkspaceProps> = ({
         undefined,
         sessionId,
         activeTask.id,
-        sessionData?.candidateToken
+        effectiveCandidateToken
       );
 
       const correctedCode = answer.code;
@@ -1119,7 +1206,7 @@ export const AssessmentWorkspace: React.FC<AssessmentWorkspaceProps> = ({
         undefined,
         sessionId,
         activeTask.id,
-        sessionData?.candidateToken
+        effectiveCandidateToken
       );
 
       const correctedCode = answer.code;
@@ -1189,7 +1276,7 @@ export const AssessmentWorkspace: React.FC<AssessmentWorkspaceProps> = ({
               timeoutMs: 4000,
               memoryLimitMb: 128,
             },
-            sessionData?.candidateToken
+            effectiveCandidateToken
           );
           tests = val.tests;
         } catch {
@@ -1265,7 +1352,7 @@ export const AssessmentWorkspace: React.FC<AssessmentWorkspaceProps> = ({
               ? { defenseResponses: defenseResponsesPayload }
               : {}),
           },
-          sessionData?.candidateToken
+          effectiveCandidateToken
         );
         setSubmissionReceipt(receipt);
         lifecycleDispatch({ type: "SUBMIT_SUCCESS", payload: receipt });

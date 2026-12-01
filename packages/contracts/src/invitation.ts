@@ -1,7 +1,8 @@
 import { z } from "zod";
 import { ChallengeDifficultySchema } from "./template.js";
 import { ToolPolicySchema } from "./assessment.js";
-import { AssessmentTaskSchema } from "./task.js";
+import { AssessmentTaskSchema, TaskAIPolicyModeSchema } from "./task.js";
+import { AccommodationMultiplierSchema, DisclosureReceiptSchema } from "./compliance.js";
 
 export const InvitationStatusSchema = z.enum([
   "pending",
@@ -22,6 +23,8 @@ export const CandidateInvitationSchema = z.object({
   candidateName: z.string().min(2).max(100),
   invitationToken: z.string().min(32),
   status: InvitationStatusSchema.default("pending"),
+  accommodationMultiplier: AccommodationMultiplierSchema.default(1),
+  accommodationNote: z.string().max(500).optional(),
   expiresAt: z.coerce.date(),
   invitedByMemberId: z.string().optional(),
   sessionId: z.string().optional(),
@@ -38,6 +41,8 @@ export const CreateInvitationRequestSchema = z.object({
   candidateEmail: z.string().email(),
   candidateName: z.string().min(2).max(100),
   expiresInDays: z.number().int().min(1).max(30).default(7),
+  accommodationMultiplier: AccommodationMultiplierSchema.optional(),
+  accommodationNote: z.string().max(500).optional(),
 });
 export type CreateInvitationRequest = z.infer<typeof CreateInvitationRequestSchema>;
 
@@ -53,6 +58,9 @@ export const VerifyInvitationResponseSchema = z.object({
   tasks: z.array(AssessmentTaskSchema).default([]),
   toolPolicy: ToolPolicySchema,
   organizationName: z.string(),
+  disclosedAiMode: TaskAIPolicyModeSchema.optional(),
+  policyVersionId: z.string().optional(),
+  employerHumanReviewNotice: z.string().optional(),
 });
 export type VerifyInvitationResponse = z.infer<typeof VerifyInvitationResponseSchema>;
 
@@ -80,6 +88,7 @@ export const AcceptInvitationResponseSchema = z.object({
   remainingSeconds: z.number().optional(),
   status: z.string().optional(),
   isSubmitted: z.boolean().optional(),
+  disclosureReceipt: DisclosureReceiptSchema.optional(),
 });
 export type AcceptInvitationResponse = z.infer<typeof AcceptInvitationResponseSchema>;
 

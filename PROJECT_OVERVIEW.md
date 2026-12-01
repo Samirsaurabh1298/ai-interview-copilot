@@ -1,8 +1,9 @@
 # AI Coding Assessment Platform: Technical Architecture & System Overview
 
-> **Baseline:** `HEAD = Loop 11.0.3` (+ strict TypeScript & desktop smoke hardening)  
-> **Workspace Topology:** 13 Packages / Services / Applications  
-> **Automated Verification:** **311 / 311 Tests Passing** across 48 Test Files (12 Packages) • **12 / 12 `tsc --noEmit` Green**  
+> **Baseline:** `HEAD = Loop 14.0.2` (Pre-Staging Hardening Audit, EU AI Act Compliance & Doc Sync)  
+> **Workspace Topology:** 13 Packages / Services / Applications + `e2e/` Journey Suite  
+> **Automated Verification:** **340 / 340 Tests Passing** across 58 Test Files (`pnpm test`) + **1 / 1 E2E Journey Passing** (`pnpm run test:e2e`) • **12 / 12 `tsc --noEmit` Green**  
+> **Database Schema:** **19 Drizzle ORM Tables** across 7 Versioned Migrations (`apps/api/drizzle/0000`–`0006`)  
 > **Supported Languages:** TypeScript, JavaScript, Python 3, Go, Java, C++, Rust  
 > **Supported AI Providers:** Groq LPU, OpenAI, Anthropic, Google Gemini (+ deterministic `mock` provider)  
 > **Client Platforms:** Electron 34 Native Desktop & React 19 Web Application (`http://localhost:5173`)  
@@ -95,37 +96,39 @@ Managed with **pnpm workspaces** and TypeScript project references across **13 p
 ```
 ai-interview-copilot/
 ├── apps/
-│   ├── api/                                  # Fastify v5 REST Backend (245 Tests / 35 Suites)
-│   │   ├── drizzle/                          # Versioned Drizzle SQL migrations
+│   ├── api/                                  # Fastify v5 REST Backend (270 Tests / 42 Suites)
+│   │   ├── drizzle/                          # 7 versioned Drizzle SQL migrations (0000 - 0006)
 │   │   └── src/
-│   │       ├── db/                           # 13-table Drizzle schema & dual PostgreSQL/PGlite engine
-│   │       ├── repositories/                 # Typed transactional & CAS repositories
-│   │       ├── routes/                       # Fastify REST route controllers
-│   │       └── services/                     # Auth, FSM, expiry sweep, zip ingest, proctor, scoring, email
-│   └── desktop/                              # Electron 34 + React 19 UI (4 Smoke Integration Tests)
+│   │       ├── db/                           # 19-table Drizzle schema & dual PostgreSQL/PGlite engine
+│   │       ├── repositories/                 # Typed transactional, CAS & compliance repositories
+│   │       ├── routes/                       # Fastify REST controllers (incl. replay & compliance routes)
+│   │       ├── seeds/                        # 5 flagship multi-file repository challenges
+│   │       └── services/                     # Auth, FSM, expiry & retention sweeps, replay, audit, email
+│   └── desktop/                              # Electron 34 + React 19 UI (8 Tests / 4 Suites)
 │       ├── scripts/start-electron.cjs        # Dev watchdog launcher
 │       └── src/
 │           ├── main/ & preload/              # Electron main process & contextIsolation IPC bridge
 │           └── renderer/
 │               ├── components/               # AssessmentWorkspace, CandidateOnboarding, CompanyDashboard,
-│               │                             # CompanyAssessmentStudio, PracticeStudio, ScorecardModal,
-│               │                             # ProductBentoShowcase, ErrorBoundary
+│               │                             # CompanyAssessmentStudio, SessionReplayPlayer, ComplianceAuditPanel,
+│               │                             # PracticeStudio, ScorecardModal, ProductBentoShowcase, ErrorBoundary
 │               ├── hooks/                    # useAssessmentLifecycle FSM reducer
 │               └── services/                 # ApiClient & Buffered TelemetryClient
 ├── deploy/linux-runner/                      # Ubuntu 24.04 + Podman + gVisor setup, systemd unit & verify-security.sh
+├── e2e/                                      # Headless end-to-end journey suite (1 E2E Test / 1 Suite)
 ├── images/                                   # Reproducible runtime Containerfiles & runtime-manifest.json
 ├── packages/
-│   ├── contracts/                            # Zod single-source-of-truth contracts & FSM transitions (4 Tests)
-│   ├── ai-core/                              # Multi-provider orchestrator, policy prompts & mock provider (5 Tests)
+│   ├── contracts/                            # Zod single-source-of-truth contracts, replay, compliance & FSM (4 Tests)
+│   ├── ai-core/                              # Multi-provider orchestrator, policy prompts, defense builder & mock (6 Tests)
 │   ├── ai-provider-anthropic/                # Claude adapter (3 Tests)
 │   ├── ai-provider-google/                   # Gemini adapter (3 Tests)
-│   ├── ai-provider-groq/                     # Groq LPU adapter (3 Tests)
+│   ├── ai-provider-groq/                     # Groq LPU adapter (4 Tests)
 │   ├── ai-provider-openai/                   # OpenAI adapter (3 Tests)
 │   ├── context-engine/                       # AST symbol extraction & secret-excluding context packing (3 Tests)
 │   └── scoring-engine/                       # 7-dimension rubric engine & N/A redistribution (6 Tests)
 ├── services/
 │   └── code-runner/                          # Isolated execution daemon, gVisor provider, compilers &
-│                                             # workspace-materializer.ts (28 Tests / 3 Suites)
+│                                             # workspace-materializer.ts (30 Tests / 3 Suites)
 └── tasks/
     └── frontend-ticket-queue/                # Pilot baseline triage challenge & test suite (4 Tests)
 ```
@@ -137,11 +140,12 @@ ai-interview-copilot/
 ### 4.1 Auth & Tenancy
 - **Multi-Tenant Isolation:** Every organization receives a UUID tenant scope; all queries, mutations, sessions, evaluations, and webhooks enforce organization membership and anti-IDOR ownership validation.
 - **Role Hierarchy (RBAC):** `owner` (sole-owner protection prevents self-revocation/demotion), `admin`, `interviewer`, `reviewer`, and `candidate` (strictly scoped to their single `sessionId`).
-- **Passwordless Magic Link Authentication (`MagicLinkService`):**
-  - `POST /api/v1/auth/magic-link/request` & `POST /api/v1/auth/magic-link/verify` issue 32-byte `crypto.randomBytes(32)` tokens stored exclusively as SHA-256 hashes with a single-use burn and 15-minute TTL.
-  - Anti-enumeration: request responses are uniform HTTP `200` regardless of account existence, rate-limited at 5 requests per 15-minute window per email (`429 RATE_LIMIT_EXCEEDED`).
-  - `debugToken` is omitted completely (`undefined`) in production and external pilot (`APP_ENV=pilot`) environments.
-- **Candidate-to-Company Boundary Enforcement (`assertCompanyMember`):** Candidate bearer tokens attempting to inspect or mutate company endpoints (templates, invitations, member rosters, org sessions, proctor logs, evaluations, webhooks) receive HTTP `403 FORBIDDEN`.
+- **Passwordless Magic Link Authentication & SQL-Backed Revocation (`MagicLinkService`):**
+  - `POST /api/v1/auth/magic-link/request` & `POST /api/v1/auth/magic-link/verify` issue 32-byte `crypto.randomBytes(32)` tokens stored in `magic_link_tokens` exclusively as SHA-256 hashes with atomic single-use `used_at` consumption and 15-minute TTL.
+  - Anti-enumeration: request responses are uniform HTTP `200` regardless of account existence, rate-limited persistently in `auth_rate_limits` at 5 requests per 15-minute window per email (`429 RATE_LIMIT_EXCEEDED`).
+  - `debugToken` is omitted completely (`undefined`) in production and external pilot (`APP_ENV=pilot`) environments; `/api/v1/auth/token` is also gated under `APP_ENV=pilot` unless `ALLOW_DEMO_LOGIN=true`.
+  - Server-side revocation (`POST /api/v1/auth/logout`): inserts caller `jti` into `revoked_tokens` (immediate HTTP `401 TOKEN_REVOKED` for candidates and members alike via global `preHandler`) and increments `organization_members.token_version`.
+- **Candidate-to-Company & Blind Reviewer Boundaries:** `assertCompanyMember` blocks candidate bearer tokens with HTTP `403 FORBIDDEN` across all company, replay (`GET /sessions/:id/replay`), and compliance routes; blind reviewers (`reviewer`, `interviewer`) receive sanitized payloads excluding `accommodationMultiplier`, `accommodationNote`, and `accommodation_applied` telemetry.
 - **Production Auth Hardening:** Timing-safe HMAC-SHA256 JWT verification (`crypto.timingSafeEqual`). Unauthenticated dev helper `POST /api/v1/auth/persona-token` is strictly disabled when `NODE_ENV === "production"`; report exports reject URL query tokens in production; JWT tokens in `CompanyDashboard.tsx` are masked by default.
 
 ### 4.2 Studio & Authoring
@@ -151,7 +155,8 @@ ai-interview-copilot/
   2. `coding_challenge`: Single-file coding tasks with polyglot language selection, public tests (`publicTestCode`), and hidden server-only verification suites (`hiddenTestCode`).
   3. `repository_task`: Multi-file virtual project snapshots (`starterFiles` / `fileTree`), `primaryFilePath`, read-only reference locks (`isReadOnly: true` / `readOnlyFiles`), and codebase verification tests.
 - **Hardened Streaming ZIP Repository Import (`ZipIngestService`):** Zero-dependency PKZip parser (`POST /api/v1/templates/repository/upload-zip`) enforcing Zip Slip traversal rejection, absolute/Windows path blocking, Unix symlink (`0o120000`) rejection, compression-bomb caps (50:1 max ratio, 1 MB/file, 10 MB total), `.env` / `.git` / `node_modules` stripping, and automatic `isReadOnly` tagging for test/config files.
-- **Cryptographic Template Versioning & Invitations:** Publishing locks an immutable canonical SHA-256 snapshot (`POST /api/v1/templates/:templateId/versions`). Candidate invitations (`POST /api/v1/invitations`) issue 32-byte invite tokens with decoupled invite availability windows (`expiresInDays`) vs. active attempt timers (`attemptDurationMinutes`).
+- **Flagship Multi-File Catalog (`apps/api/src/seeds/flagship-challenges.ts`):** 5 vetted `repository_task` challenges with 3–5 files, `isReadOnly: true` contract files, public/hidden test suites, calibrated 7-dimension rubric anchors, and domain-specific `flawed_junior` traps (`flagship-frontend-ticket-queue`, `flagship-backend-checkout-pipeline`, `flagship-backend-webhook-queue`, `flagship-python-rate-limiter`, `flagship-go-worker-pool`), exposed via `GET /api/v1/templates/flagship`, `POST /api/v1/templates/flagship/:slug/clone`, and `PracticeStudio`.
+- **Cryptographic Template Versioning & Accommodated Invitations:** Publishing locks an immutable canonical SHA-256 snapshot (`POST /api/v1/templates/:templateId/versions`). Candidate invitations (`POST /api/v1/invitations`) issue 32-byte tokens with decoupled invite windows (`expiresInDays`), optional accommodations (`accommodationMultiplier`, `accommodationNote` extending server `expires_at` while remaining hidden from blind reviewers), and EU AI Act Art. 50 `disclosure_receipts`.
 
 ### 4.3 Candidate Runtime & FSM
 - **Explicit 7-State Lifecycle FSM (`packages/contracts/src/session-fsm.ts`):**
@@ -181,7 +186,7 @@ ai-interview-copilot/
   2. `restricted_explainer`: AI answers architectural/syntax questions; server strips generated code/diffs (`code: ""`, `codeChanges: []`).
   3. `full_copilot`: Collaborative explanations and unified diff proposals with mandatory explicit diff review (**AD #7**).
   4. `flawed_junior`: Weak-AI simulation mode enforcing `SYSTEM_FLAWED_JUNIOR_PROMPT` and **server-side `allowedModel` locking** in `answers.ts` (blocking client `?model=` escalation) to test whether candidates critically catch shallow/buggy AI suggestions.
-- **Diff-Anchored Post-Fix Comprehension Defense (`DefenseResponseItemSchema`):** Prompts candidates on submission to defend specific modified files, AI-accepted patches, or edge cases (`modified_file`, `ai_accepted_patch`, `test_verification`, `edge_case`), persisted inside `submission_artifacts.defense_responses` and displayed to evaluators in `CompanyDashboard.tsx`.
+- **Dynamic Diff-Anchored Post-Fix Comprehension Defense (`DefensePromptsService`, `POST /api/v1/sessions/:sessionId/defense-prompts`):** Computes real starter-to-latest workspace file diffs alongside `ai_patch_decision` events, wraps untrusted code inside `<untrusted_code>` delimiters, runs as company overhead (zero deduction from the candidate's `$0.25` AI budget per **AD #4**), enforces a 4s timeout with deterministic diff-heuristic fallback, and seals both `defensePrompts` and `defenseResponses` into `submission_artifacts` and decision reports.
 - **Prompt Injection Defense:** Candidate code and prompts are isolated inside `<untrusted_question>` and `<untrusted_code>` delimiters.
 
 ### 4.5 Runner Isolation
@@ -208,7 +213,9 @@ ai-interview-copilot/
 - **Blind Multi-Reviewer Calibration & Hiring Reports:** Evaluators submit independent scorecards (`POST /api/v1/sessions/:sessionId/evaluations`); peer scores stay masked until submission, automated spread variance (`>15%`) triggers calibration alerts, and `ReportService` generates tamper-evident evidence-linked HTML/PDF decision reports (`submissionFingerprint` + `templateContentHash` + HMAC signature).
 
 ### 4.8 Integrations & Data Governance
-- **Dual-Engine Persistence (`apps/api/src/db/`):** Drizzle ORM over 13 normalized tables (`organizations`, `organization_members`, `assessment_templates`, `assessment_versions`, `candidate_invitations`, `assessment_sessions`, `session_events`, `submission_artifacts`, `reviewer_evaluations`, `usage_events`, `webhook_subscriptions`, `proctor_incidents`, `session_autosave_mutations`) supporting pooled production PostgreSQL (`DATABASE_URL`) and zero-daemon embedded `@electric-sql/pglite` with versioned SQL migrations (`apps/api/drizzle/`).
+- **Dual-Engine Persistence (`apps/api/src/db/`):** Drizzle ORM over 19 normalized tables (`organizations`, `organization_members`, `assessment_templates`, `assessment_versions`, `candidate_invitations`, `assessment_sessions`, `session_events`, `submission_artifacts`, `reviewer_evaluations`, `usage_events`, `webhook_subscriptions`, `proctor_incidents`, `session_autosave_mutations`, `magic_link_tokens`, `auth_rate_limits`, `runner_execution_jobs`, `revoked_tokens`, `disclosure_receipts`, `retention_purge_logs`) supporting pooled PostgreSQL (`DATABASE_URL`) and embedded `@electric-sql/pglite` across 7 versioned SQL migrations (`apps/api/drizzle/0000`–`0006`). External PostgreSQL startup runs `verifyProductionSchema()` and fails fast on missing migrations without executing boot-time DDL.
+- **Synchronized 90-Second Session Replay (`SessionReplayService`, `SessionReplayPlayer.tsx`):** `GET /api/v1/sessions/:sessionId/replay` (`assertCompanyMember` guarded) reconstructs chronological keyframes (`codeFiles`, AI interactions, test results) and clickable inflection markers (`ai_patch_accepted`, `ai_patch_rejected`, `first_tests_passed`, `unattributed_paste`, `session_paused`, `session_resumed`) while omitting internal `accommodation_applied` events.
+- **EU AI Act Article 50 Compliance, Automated Retention & Override Audit:** Persists cryptographic `disclosure_receipts` on candidate consent (embedded into JSON/HTML `ReportService` exports), executes periodic and manual `DataRetentionProcessor` purges per `organizations.dataRetentionDays` (`30 | 90 | 180 | 365`) logged to `retention_purge_logs`, and serves `owner`/`admin`-only Human-vs-AI Override, Calibration Variance, and Zero-AI Fairness Parity metrics (`GET /api/v1/organizations/:orgId/compliance/override-audit` + `ComplianceAuditPanel.tsx` JSON/HTML exports).
 - **Transactional Email Delivery (`EmailDeliveryService`):** Pluggable `SmtpEmailProvider` (native TLS/STARTTLS sockets), `ResendEmailProvider`, masked `ConsoleEmailProvider`, and `TestEmailProvider`.
 - **ATS/HRIS Webhooks & AI Cost Analytics:** Organization-scoped webhook subscriptions (`POST /api/v1/webhooks/subscriptions`) signed with HMAC-SHA256 + retry backoff; real-time AI spend ledger, 30-day linear burn forecast, and anomaly detection (`/api/v1/analytics/*`).
 - **Multimodal OCR Screen Capture Ingest:** `POST /api/v1/capture/extract-question` (10 MB payload guard, multi-provider vision extraction + offline heuristic fallback across all 7 languages) and Practice presets.
@@ -243,8 +250,9 @@ ai-interview-copilot/
 ```bash
 pnpm install
 pnpm --filter @ai-copilot/contracts build
-pnpm test                # Runs 311 automated Vitest tests across 48 suites (12 packages)
-pnpm run typecheck       # Verifies tsc --noEmit across all 12 TypeScript packages (12/12 green)
+pnpm run typecheck       # Verifies tsc --noEmit across all 12 TypeScript projects (12/12 green)
+pnpm test                # Runs 340 automated Vitest tests across 58 suites (12 packages)
+pnpm run test:e2e        # Runs headless end-to-end journey suite (1/1 green)
 ```
 To test live **Run Tests** execution locally on a trusted machine, start the API with `RUNNER_EXECUTION_ENABLED=true` (leaving it `false` for pilot/untrusted sessions).
 
@@ -258,11 +266,12 @@ Fastify REST API (`apps/api`, default port `4000`):
 | :--- | :--- | :---: | :--- |
 | **Health** | `GET /health` | Public | Server readiness & active AI providers |
 | **Auth** | `POST /api/v1/auth/magic-link/request`, `POST /api/v1/auth/magic-link/verify`, `POST /api/v1/auth/logout`, `POST /api/v1/auth/token`, `GET /api/v1/auth/me` | Public / Bearer JWT | Passwordless login, JWT verification & dev-gated `/persona-token` |
-| **Orgs** | `GET/POST /api/v1/organizations`, `GET /api/v1/organizations/:orgId`, `GET/POST/PATCH/DELETE .../members` | Bearer JWT (`admin`, `owner`) | Multi-tenant orgs & sole-owner guarded RBAC |
-| **Templates & Versions** | `GET/POST/PATCH/DELETE /api/v1/templates`, `POST .../publish`, `POST /api/v1/templates/repository/upload-zip`, `GET/POST /api/v1/templates/:id/versions`, `GET /api/v1/versions/:id(/verify)` | Company Member (`admin`, `owner`) | Multi-task studio CRUD, ZIP repo ingest & SHA-256 version locking |
-| **Invitations** | `GET/POST /api/v1/invitations`, `GET /api/v1/invitations/verify/:token`, `POST /api/v1/invitations/accept/:token`, `POST /api/v1/invitations/:id/revoke` | Company / Public Token | Candidate invite dispatch & session ignition |
-| **Sessions & Submission** | `GET/POST /api/v1/sessions`, `GET /api/v1/sessions/:id`, `GET .../heartbeat`, `PATCH .../workspace`, `POST .../submit`, `GET .../submission`, `DELETE .../data` | Scoped Candidate / Company | 7-state FSM runtime, CAS autosave idempotency, artifact sealing & GDPR/DPDP erasure |
-| **Telemetry & Proctor** | `POST/GET /api/v1/sessions/:id/events`, `POST .../pause`, `POST .../resume`, `POST .../terminate`, `GET .../integrity`, `GET/POST .../incidents`, `POST .../incidents/:incId/resolve` | Candidate (ingest) / Company Proctor | Monotonic telemetry stream, factual integrity signals & pause/resume audit |
+| **Orgs** | `GET/POST /api/v1/organizations`, `GET .../organizations/:orgId`, `PATCH .../retention`, `GET/POST/PATCH/DELETE .../members` | Bearer JWT (`admin`, `owner`) | Multi-tenant orgs, retention windows & sole-owner guarded RBAC |
+| **Templates & Versions** | `GET/POST/PATCH/DELETE /api/v1/templates`, `GET .../flagship`, `POST .../flagship/:slug/clone`, `POST .../publish`, `POST .../repository/upload-zip`, `GET/POST .../versions`, `GET /api/v1/versions/:id(/verify)` | Company Member (`admin`, `owner`) | Multi-task studio CRUD, flagship seed catalog, ZIP ingest & SHA-256 locking |
+| **Invitations** | `GET/POST /api/v1/invitations`, `GET /api/v1/invitations/verify/:token`, `POST /api/v1/invitations/accept/:token`, `POST /api/v1/invitations/:id/revoke` | Company / Public Token | Accommodated invites, AI disclosure verification/receipts & session ignition |
+| **Sessions & Submission** | `GET/POST /api/v1/sessions`, `GET /api/v1/sessions/:id`, `GET .../heartbeat`, `PATCH .../workspace`, `POST .../defense-prompts`, `POST .../submit`, `GET .../submission`, `DELETE .../data` | Scoped Candidate / Company | 7-state FSM runtime, CAS autosave, dynamic defense & GDPR/DPDP erasure |
+| **Replay & Telemetry** | `POST/GET /api/v1/sessions/:id/events`, `GET .../replay`, `POST .../pause`, `POST .../resume`, `POST .../terminate`, `GET .../integrity`, `GET/POST .../incidents`, `POST .../incidents/:incId/resolve` | Candidate (ingest) / Company (`assertCompanyMember`) | Monotonic telemetry stream, 90s session replay & pause/resume audit |
+| **Compliance & Audit** | `GET /api/v1/organizations/:orgId/compliance/override-audit(/export)`, `GET .../disclosure-receipts`, `POST .../retention-sweep` | Company (`admin`, `owner` only) | Human-vs-AI override & Zero-AI parity audit, receipts & manual retention sweeps |
 | **Calibration & Reports** | `GET/POST /api/v1/sessions/:id/evaluations`, `GET .../calibration`, `GET .../scorecard/ai-draft`, `GET .../report(/export)` | Reviewer / Interviewer / Admin | Blind 7-dimension calibration & tamper-evident reports |
 | **AI & Context** | `POST /api/v1/answers/generate`, `GET /api/v1/providers`, `POST /api/v1/context/index`, `POST /api/v1/context/retrieve`, `POST /api/v1/questions/extract`, `GET /api/v1/usage(/sessions)` | Candidate / Bearer | Policy/model-locked AI copilot, AST context & budget usage |
 | **Sandbox Gate** | `GET /api/v1/code/validate/status`, `POST /api/v1/code/validate` | Candidate / Bearer | Runner gate status & gVisor/isolated test dispatch (`403` when gated) |
@@ -282,20 +291,21 @@ Fastify REST API (`apps/api`, default port `4000`):
 
 ## 8. Automated Verification & Test Matrix
 
-Verified across all workspace packages (`pnpm test` and `pnpm run typecheck`):
+Verified across all workspace packages (`pnpm test`, `pnpm run typecheck`, and `pnpm run test:e2e`):
 
 | Package / Module | Verification Scope | Tests Passed | `tsc --noEmit` | Status |
 | :--- | :--- | :---: | :---: | :---: |
 | `tasks/frontend-ticket-queue` | Priority sorting, immutability, undefined tag safety | 4 / 4 (1 File) | Pass | **PASS** |
-| `packages/contracts` | Zod schemas: FSM, multi-file sandbox, weak-AI defense, practice, reports | 4 / 4 (1 File) | Pass | **PASS** |
-| `packages/ai-core` | Orchestrator routing, fallback & `flawed_junior` prompts | 5 / 5 (1 File) | Pass | **PASS** |
+| `packages/contracts` | Zod schemas: FSM, multi-file sandbox, replay, compliance, defense, reports | 4 / 4 (1 File) | Pass | **PASS** |
+| `packages/ai-core` | Orchestrator routing, `flawed_junior` flagship traps & defense prompt parsing | 6 / 6 (1 File) | Pass | **PASS** |
 | `packages/context-engine` | AST extraction, secret exclusion & token packing | 3 / 3 (1 File) | Pass | **PASS** |
-| `services/code-runner` | Multi-file workspace materializer, traversal guards, OCI/gVisor probe, polyglot compilers, mutual runner auth | 28 / 28 (3 Files) | Pass | **PASS** |
-| `packages/ai-provider-groq` | Groq LPU adapter & JSON repair | 3 / 3 (1 File) | Pass | **PASS** |
+| `services/code-runner` | Multi-file workspace materializer, traversal guards, OCI/gVisor probe, polyglot compilers, mutual runner auth | 30 / 30 (3 Files) | Pass | **PASS** |
+| `packages/ai-provider-groq` | Groq LPU adapter, JSON repair & reasoning guardrails | 4 / 4 (1 File) | Pass | **PASS** |
 | `packages/ai-provider-openai` | OpenAI adapter & cost tracking | 3 / 3 (1 File) | Pass | **PASS** |
 | `packages/ai-provider-anthropic` | Claude adapter & tool parsing | 3 / 3 (1 File) | Pass | **PASS** |
 | `packages/ai-provider-google` | Gemini adapter & OCR extraction | 3 / 3 (1 File) | Pass | **PASS** |
 | `packages/scoring-engine` | 7-dimension rubric & dynamic N/A weight redistribution | 6 / 6 (1 File) | Pass | **PASS** |
-| `apps/api` | Auth/magic links, RBAC/IDOR, email delivery, studio & ZIP import, 7-state FSM, CAS autosave idempotency, expiry sweep, pause/resume audit, factual proctoring, `flawed_junior` lock & defense, calibration, webhooks, analytics, runner gate | 245 / 245 (35 Files) | Pass | **PASS** |
-| `apps/desktop` | `CandidateOnboarding`, `AssessmentWorkspace` (AI policy, explicit diff review, runner-disabled notice, submission lock) & `PracticeStudio` (multi-file repo, Weak AI, Strict Exam) Vitest + Testing Library integration suite | 4 / 4 (1 File) | Pass | **PASS** |
-| **Monorepo Totals** | **12 Tested Packages • 12 Typechecked Projects** | **311 / 311 (48 Files)** | **12 / 12 Green** | **100% PASS** |
+| `apps/api` | Auth/magic links/revocation, RBAC/IDOR, email delivery, studio/flagships/ZIP import, 7-state FSM, CAS autosave, expiry & retention sweeps, 90s replay, dynamic defense, accommodations, disclosure receipts, calibration & override audit | 270 / 270 (42 Files) | Pass | **PASS** |
+| `apps/desktop` | `CandidateOnboarding`, `AssessmentWorkspace`, `PracticeStudio`, `SessionReplayPlayer`, Dynamic Defense Modal & `ComplianceAuditPanel` Vitest + Testing Library suites | 8 / 8 (4 Files) | Pass | **PASS** |
+| `e2e` | End-to-end journey: Magic Link -> Flagship clone/publish -> Invite -> Consent -> Multi-file fix & `flawed_junior` reject -> Defense submit -> Scorecard & Replay | 1 / 1 (1 File) | — | **PASS** |
+| **Monorepo Totals** | **12 Tested Packages + 1 E2E Suite • 12 Typechecked Projects** | **340 / 340 (58 Files) + 1 / 1 E2E** | **12 / 12 Green** | **100% PASS** |

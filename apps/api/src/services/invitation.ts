@@ -2,6 +2,8 @@ import crypto from "node:crypto";
 import type {
   CandidateInvitation,
   CreateInvitationRequest,
+  DisclosureReceipt,
+  TaskAIPolicyMode,
   VerifyInvitationResponse,
   AcceptInvitationResponse,
 } from "@ai-copilot/contracts";
@@ -11,6 +13,7 @@ import type { OrganizationService } from "./organization.js";
 import type { AuthService } from "./auth.js";
 import type { AssessmentSessionService } from "./session.js";
 import { InvitationRepository } from "../repositories/invitation.repo.js";
+import { ComplianceRepository } from "../repositories/compliance.repo.js";
 import type { EmailDeliveryService } from "./email.js";
 
 export class InvitationNotFoundError extends Error {
@@ -41,7 +44,12 @@ export class CandidateInvitationService {
   private tokenToId = new Map<string, string>();
   // Key: orgId -> Set<invitationId>
   private orgInvitations = new Map<string, Set<string>>();
+  // Key: sessionId -> DisclosureReceipt (LOOP 14.0.1)
+  private receiptsBySessionId = new Map<string, DisclosureReceipt>();
+  private pendingWrites = new Set<Promise<unknown>>();
   private repo: InvitationRepository;
+  private complianceRepo: ComplianceRepository;
+  private signingSecret: string;
 
   constructor(
     private templateService: AssessmentTemplateService,
@@ -50,9 +58,37 @@ export class CandidateInvitationService {
     private sessionService?: AssessmentSessionService,
     private emailService?: EmailDeliveryService,
     private baseUrl?: string,
-    repo?: InvitationRepository
+    repo?: InvitationRepository,
+    complianceRepo?: ComplianceRepository,
+    signingSecret?: string
   ) {
     this.repo = repo ?? new InvitationRepository();
+    this.complianceRepo = complianceRepo ?? new ComplianceRepository();
+    this.signingSecret =
+      signingSecret ||
+      process.env.JWT_SECRET ||
+      "enterprise-secret-key-super-secure-change-in-prod-32bytes";
+  }
+
+  private trackWrite<T>(promise: Promise<T>): Promise<T> {
+    const tracked = promise.finally(() => {
+      this.pendingWrites.delete(tracked);
+    });
+    this.pendingWrites.add(tracked);
+    return tracked;
+  }
+
+  public async flush(): Promise<void> {
+    if (this.pendingWrites.size === 0) return;
+    await Promise.allSettled(Array.from(this.pendingWrites));
+  }
+
+  public getComplianceRepo(): ComplianceRepository {
+    return this.complianceRepo;
+  }
+
+  public getDisclosureReceiptBySessionId(sessionId: string): DisclosureReceipt | undefined {
+    return this.receiptsBySessionId.get(sessionId);
   }
 
   public async loadFromDatabase(orgId?: string): Promise<void> {
@@ -105,6 +141,8 @@ export class CandidateInvitationService {
       candidateName: req.candidateName.trim(),
       invitationToken,
       status: "pending",
+      accommodationMultiplier: req.accommodationMultiplier ?? 1,
+      ...(req.accommodationNote ? { accommodationNote: req.accommodationNote } : {}),
       expiresAt,
       invitedByMemberId,
       createdAt: now,
@@ -198,6 +236,16 @@ export class CandidateInvitationService {
     }
 
     const tasks = (template.tasks && template.tasks.length > 0 ? template.tasks : []).map(scrubTaskForCandidate);
+    const disclosedAiMode: TaskAIPolicyMode =
+      (template.tasks?.find((t) => t.aiPolicy?.mode)?.aiPolicy?.mode as TaskAIPolicyMode | undefined) ??
+      "full_copilot";
+    const policyVersionId = invitation.versionId
+      ? `${template.id}:${invitation.versionId}`
+      : `${template.id}:v1`;
+    const employerHumanReviewNotice = `All technical assessment submissions and AI interaction transcripts conducted for ${org.name} undergo mandatory human reviewer evaluation before any hiring decision is made (EU AI Act Article 50).`;
+    const baseDuration = template.attemptDurationMinutes ?? template.durationMinutes ?? 90;
+    const multiplier = invitation.accommodationMultiplier ?? 1;
+    const effectiveAttemptDurationMinutes = Math.round(baseDuration * multiplier);
 
     return {
       invitation,
@@ -205,12 +253,15 @@ export class CandidateInvitationService {
       templateDescription: template.description,
       targetRole: template.targetRole,
       difficulty: template.difficulty,
-      durationMinutes: template.durationMinutes,
-      attemptDurationMinutes: template.attemptDurationMinutes ?? template.durationMinutes ?? 90,
+      durationMinutes: Math.round(template.durationMinutes * multiplier),
+      attemptDurationMinutes: effectiveAttemptDurationMinutes,
       submissionDeadlineDays: template.submissionDeadlineDays ?? 7,
       tasks,
       toolPolicy: template.toolPolicy,
       organizationName: org.name,
+      disclosedAiMode,
+      policyVersionId,
+      employerHumanReviewNotice,
     };
   }
 
@@ -243,12 +294,29 @@ export class CandidateInvitationService {
       throw new InvitationNotFoundError("Assessment challenge template not found");
     }
 
+    const org = this.orgService.getOrganizationById(invitation.organizationId);
     const tasks = (template.tasks && template.tasks.length > 0 ? template.tasks : []).map(scrubTaskForCandidate);
-    const durationMinutes = template.attemptDurationMinutes ?? template.durationMinutes ?? 90;
+    const baseDurationMinutes = template.attemptDurationMinutes ?? template.durationMinutes ?? 90;
+    const multiplier = invitation.accommodationMultiplier ?? 1;
+    const durationMinutes = Math.round(baseDurationMinutes * multiplier);
+    const now = new Date();
 
-    // Provision candidate session if not already created
+    const disclosedAiMode: TaskAIPolicyMode =
+      (template.tasks?.find((t) => t.aiPolicy?.mode)?.aiPolicy?.mode as TaskAIPolicyMode | undefined) ??
+      "full_copilot";
+    const policyVersionId = invitation.versionId
+      ? `${template.id}:${invitation.versionId}`
+      : `${template.id}:v1`;
+    const employerHumanReviewNotice = `All technical assessment submissions and AI interaction transcripts conducted for ${org?.name ?? "Employer"} undergo mandatory human reviewer evaluation before any hiring decision is made (EU AI Act Article 50).`;
+
+    // Provision candidate session & cryptographic AI disclosure receipt if not already created
     let sessionId = invitation.sessionId;
+    let disclosureReceipt: DisclosureReceipt | undefined = sessionId
+      ? this.receiptsBySessionId.get(sessionId)
+      : undefined;
+
     if (!sessionId) {
+      const receiptId = "drcpt_" + crypto.randomBytes(8).toString("hex") + "_" + Date.now();
       if (this.sessionService) {
         const session = this.sessionService.createSession({
           organizationId: invitation.organizationId,
@@ -257,12 +325,48 @@ export class CandidateInvitationService {
           invitationId: invitation.id,
           candidateEmail: invitation.candidateEmail,
           candidateName: invitation.candidateName,
-          durationMinutes,
+          durationMinutes: baseDurationMinutes,
+          accommodationMultiplier: multiplier,
+          disclosureReceiptId: receiptId,
         });
         sessionId = session.id;
       } else {
         sessionId = "sess_" + crypto.randomBytes(8).toString("hex") + "_" + Date.now();
       }
+
+      const employerNoticeHash = crypto
+        .createHash("sha256")
+        .update(`${invitation.organizationId}|${policyVersionId}|${disclosedAiMode}|${employerHumanReviewNotice}`)
+        .digest("hex");
+      const consentedAt = now;
+      const receiptSignature = crypto
+        .createHmac("sha256", this.signingSecret)
+        .update(
+          `${receiptId}|${invitation.id}|${sessionId}|${invitation.candidateEmail}|${policyVersionId}|${disclosedAiMode}|${employerNoticeHash}|${consentedAt.toISOString()}`
+        )
+        .digest("hex");
+
+      disclosureReceipt = {
+        id: receiptId,
+        organizationId: invitation.organizationId,
+        invitationId: invitation.id,
+        sessionId,
+        candidateEmail: invitation.candidateEmail,
+        candidateName: invitation.candidateName,
+        policyVersionId,
+        disclosedAiMode,
+        employerHumanReviewNotice,
+        employerNoticeHash,
+        receiptSignature,
+        consentedAt,
+        createdAt: now,
+      };
+      this.receiptsBySessionId.set(sessionId, disclosureReceipt);
+      this.trackWrite(
+        this.complianceRepo.createDisclosureReceipt(disclosureReceipt).catch((err) => {
+          console.error("[CandidateInvitationService] DB disclosure receipt create error:", err);
+        })
+      );
     }
 
     const candidateToken = this.authService.createCandidateToken({
@@ -273,7 +377,6 @@ export class CandidateInvitationService {
       validitySeconds: durationMinutes * 60,
     });
 
-    const now = new Date();
     invitation.status = "started";
     invitation.sessionId = sessionId;
     invitation.acceptedAt = invitation.acceptedAt ?? now;
@@ -298,16 +401,18 @@ export class CandidateInvitationService {
       : Math.max(0, Math.ceil((sessionExpiresAt.getTime() - Date.now()) / 1000));
 
     // Durable write-through to PostgreSQL
-    this.repo
-      .update(invitation.id, {
-        status: "started",
-        sessionId,
-        acceptedAt: invitation.acceptedAt,
-        startedAt: invitation.startedAt,
-      })
-      .catch((err) => {
-        console.error("[CandidateInvitationService] DB invitation status update error:", err);
-      });
+    this.trackWrite(
+      this.repo
+        .update(invitation.id, {
+          status: "started",
+          sessionId,
+          acceptedAt: invitation.acceptedAt,
+          startedAt: invitation.startedAt,
+        })
+        .catch((err) => {
+          console.error("[CandidateInvitationService] DB invitation status update error:", err);
+        })
+    );
 
     return {
       invitation,
@@ -317,8 +422,8 @@ export class CandidateInvitationService {
       starterCode: template.starterCode,
       verificationTestCode: template.verificationTestCode,
       toolPolicy: template.toolPolicy,
-      durationMinutes,
-      attemptDurationMinutes: durationMinutes,
+      durationMinutes: session?.durationMinutes ?? durationMinutes,
+      attemptDurationMinutes: session?.durationMinutes ?? durationMinutes,
       submissionDeadlineDays: template.submissionDeadlineDays ?? 7,
       tasks,
       expiresAt: sessionExpiresAt.toISOString(),
@@ -326,7 +431,23 @@ export class CandidateInvitationService {
       remainingSeconds,
       status: session?.status || invitation.status,
       isSubmitted,
+      ...(disclosureReceipt ? { disclosureReceipt } : {}),
     };
+  }
+
+  public async acceptInvitationAsync(token: string): Promise<AcceptInvitationResponse> {
+    const response = this.acceptInvitation(token);
+    await this.flush();
+    if (!response.disclosureReceipt) {
+      const dbReceipt = await this.complianceRepo
+        .findDisclosureReceiptBySessionId(response.sessionId)
+        .catch(() => null);
+      if (dbReceipt) {
+        this.receiptsBySessionId.set(response.sessionId, dbReceipt);
+        return { ...response, disclosureReceipt: dbReceipt };
+      }
+    }
+    return response;
   }
 
   public listInvitations(organizationId: string): CandidateInvitation[] {

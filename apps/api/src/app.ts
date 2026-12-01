@@ -51,6 +51,10 @@ import { IntegrityService } from "./services/integrity.js";
 import { MagicLinkService } from "./services/magic-link.js";
 import { EmailDeliveryService } from "./services/email.js";
 import { SessionExpiryProcessor } from "./services/session-expiry-processor.js";
+import { ComplianceRepository } from "./repositories/compliance.repo.js";
+import { DataRetentionProcessor } from "./services/data-retention-processor.js";
+import { ComplianceAuditService } from "./services/compliance-audit.js";
+import { complianceRoutes } from "./routes/compliance.js";
 import type { AppConfig } from "./config.js";
 import { initDatabase, checkDatabaseHealth } from "./db/connection.js";
 
@@ -67,7 +71,7 @@ export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
 
   await app.register(cors, {
     origin: true,
-    methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
   });
 
   // Initialize Orchestration Engine
@@ -201,6 +205,7 @@ export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
     eventsService,
     orgService
   );
+  const complianceRepo = new ComplianceRepository();
   const reportService = new ReportService(
     sessionService,
     templateService,
@@ -208,7 +213,8 @@ export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
     calibrationService,
     eventsService,
     orgService,
-    config.JWT_SECRET
+    config.JWT_SECRET,
+    complianceRepo
   );
   const webhookService = new WebhookService(orgService);
   const analyticsService = new AICostAnalyticsService(
@@ -229,7 +235,10 @@ export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
     authService,
     sessionService,
     emailService,
-    config.APP_BASE_URL
+    config.APP_BASE_URL,
+    undefined,
+    complianceRepo,
+    config.JWT_SECRET
   );
   const integrityService = new IntegrityService(eventsService, sessionService);
   const replayService = new SessionReplayService(
@@ -274,19 +283,41 @@ export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
   // Startup Recovery: Immediately sweep to finalize any sessions that expired during server downtime
   await expiryProcessor.sweep();
 
-  // Start background periodic sweep
+  // Automated Tenant Data Retention & Purge Sweeper (LOOP 14.0.1)
+  const retentionProcessor = new DataRetentionProcessor(
+    orgService,
+    sessionService,
+    complianceRepo,
+    {
+      sweepIntervalMs: 60 * 60 * 1000,
+      enabled: true,
+    }
+  );
+  const complianceAuditService = new ComplianceAuditService(
+    orgService,
+    sessionService,
+    templateService,
+    calibrationService,
+    eventsService,
+    complianceRepo
+  );
+
+  // Start background periodic sweeps
   if (config.NODE_ENV !== "test") {
     expiryProcessor.start();
+    retentionProcessor.start();
   }
 
   app.addHook("onClose", async () => {
     expiryProcessor.stop();
+    retentionProcessor.stop();
   });
 
   app.decorate("sessionService", sessionService);
   app.decorate("invitationService", invitationService);
   app.decorate("submissionService", submissionService);
   app.decorate("expiryProcessor", expiryProcessor);
+  app.decorate("retentionProcessor", retentionProcessor);
 
   // Global preHandler enforcing database-backed JWT token_version revocation (LOOP 12.0.1)
   app.addHook("preHandler", async (request, reply) => {
@@ -330,6 +361,14 @@ export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
   await app.register(organizationsRoutes, {
     prefix: "/api/v1/organizations",
     orgService,
+    authService,
+  });
+
+  await app.register(complianceRoutes, {
+    prefix: "/api/v1/organizations",
+    complianceAuditService,
+    retentionProcessor,
+    complianceRepo,
     authService,
   });
 

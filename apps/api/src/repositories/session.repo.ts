@@ -80,6 +80,9 @@ export class SessionRepository {
       terminationReason: session.terminationReason ?? null,
       durationMinutes: session.durationMinutes,
       gracePeriodSeconds: session.gracePeriodSeconds,
+      accommodationMultiplier: Number(session.accommodationMultiplier ?? 1).toFixed(2),
+      accommodationApplied: Boolean(session.accommodationApplied),
+      disclosureReceiptId: session.disclosureReceiptId ?? null,
       allocatedAiBudgetUsd: session.allocatedAiBudgetUsd.toFixed(4),
       consumedAiBudgetUsd: session.consumedAiBudgetUsd.toFixed(5),
       toolPolicy: session.toolPolicy,
@@ -536,6 +539,24 @@ export class SessionRepository {
     };
   }
 
+  public async findExpiredSessionsForRetention(
+    organizationId: string,
+    cutoffTimestamp: Date
+  ): Promise<AssessmentSession[]> {
+    const db = await this.dbProvider();
+    const rows = await db
+      .select()
+      .from(assessmentSessions)
+      .where(
+        and(
+          eq(assessmentSessions.organizationId, organizationId),
+          sql`COALESCE(${assessmentSessions.submittedAt}, ${assessmentSessions.updatedAt}, ${assessmentSessions.createdAt}) < ${cutoffTimestamp}`,
+          sql`(${assessmentSessions.status} IN ('SUBMITTED', 'EXPIRED', 'TERMINATED') OR ${assessmentSessions.expiresAt} < ${cutoffTimestamp})`
+        )
+      );
+    return rows.map((r) => this.mapSession(r));
+  }
+
   public async delete(id: string): Promise<boolean> {
     const db = await this.dbProvider();
     const rows = await db
@@ -568,6 +589,9 @@ export class SessionRepository {
       terminationReason: row.terminationReason ?? undefined,
       durationMinutes: row.durationMinutes,
       gracePeriodSeconds: row.gracePeriodSeconds,
+      accommodationMultiplier: (Number(row.accommodationMultiplier ?? 1) as AssessmentSession["accommodationMultiplier"]) || 1,
+      accommodationApplied: Boolean(row.accommodationApplied),
+      disclosureReceiptId: row.disclosureReceiptId ?? undefined,
       allocatedAiBudgetUsd: Number(row.allocatedAiBudgetUsd),
       consumedAiBudgetUsd: Number(row.consumedAiBudgetUsd),
       toolPolicy: row.toolPolicy as AssessmentSession["toolPolicy"],

@@ -34,6 +34,7 @@ function makeInvitationVerifyPayload(): VerifyInvitationResponse {
       candidateName: "Devin Engineer",
       invitationToken: "a".repeat(64),
       status: "pending",
+      accommodationMultiplier: 1,
       expiresAt: new Date(Date.now() + 86_400_000),
       createdAt: new Date(),
     },

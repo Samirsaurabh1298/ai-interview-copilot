@@ -70,9 +70,11 @@ export const sessionEventsRoutes: FastifyPluginAsync<{
     try {
       const session = sessionService.getSession(sessionId);
 
+      let callerRole: string | undefined;
       if (authService && request.headers.authorization) {
         const auth = authService.parseAuthHeader(request.headers.authorization);
         authService.assertTenantAccess(auth, session.organizationId);
+        callerRole = auth.role;
 
         if (auth.role === "candidate") {
           return reply.status(403).send({
@@ -82,7 +84,11 @@ export const sessionEventsRoutes: FastifyPluginAsync<{
         }
       }
 
-      const events = eventsService.getEvents(sessionId);
+      const rawEvents = eventsService.getEvents(sessionId);
+      const events =
+        callerRole === "reviewer" || callerRole === "interviewer"
+          ? rawEvents.filter((e) => e.type !== "accommodation_applied")
+          : rawEvents;
       return reply.status(200).send({
         sessionId,
         events,

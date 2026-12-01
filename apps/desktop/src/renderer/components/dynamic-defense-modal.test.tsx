@@ -18,6 +18,7 @@ function makeWorkspaceSession(): AcceptInvitationResponse {
       candidateName: "Devon Engineer",
       invitationToken: "d".repeat(64),
       status: "pending",
+      accommodationMultiplier: 1,
       expiresAt: new Date(Date.now() + 86_400_000),
       createdAt: new Date(),
     },

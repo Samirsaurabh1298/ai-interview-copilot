@@ -15,6 +15,7 @@ import type { SubmissionService } from "./submission.js";
 import type { CalibrationService } from "./calibration.js";
 import type { SessionEventsService } from "./session-events.js";
 import type { OrganizationService } from "./organization.js";
+import type { ComplianceRepository } from "../repositories/compliance.repo.js";
 import { SessionNotFoundError } from "./session.js";
 import { RUBRIC_DIMENSION_WEIGHTS } from "./calibration.js";
 
@@ -33,7 +34,8 @@ export class ReportService {
     private calibrationService: CalibrationService,
     private sessionEventsService: SessionEventsService,
     private orgService?: OrganizationService,
-    private jwtSecret = "enterprise-secret-key-super-secure-change-in-prod-32bytes"
+    private jwtSecret = "enterprise-secret-key-super-secure-change-in-prod-32bytes",
+    private complianceRepo?: ComplianceRepository
   ) {}
 
   public async generateHiringReport(sessionId: string): Promise<HiringDecisionReport> {
@@ -248,7 +250,21 @@ export class ReportService {
         : "Reviewer scoring is pending. Automated advisory score is displayed based on code and verification evidence.",
     ].join(" ");
 
-    // 8. Cryptographic Tamper-Evident Verification Seal
+    // 8. Cryptographic Tamper-Evident Verification Seal & Disclosure Receipt (LOOP 14.0.1)
+    let disclosureReceipt = undefined;
+    if (this.complianceRepo) {
+      try {
+        disclosureReceipt =
+          (await this.complianceRepo.findDisclosureReceiptBySessionId(sessionId)) ??
+          (session.invitationId
+            ? await this.complianceRepo.findDisclosureReceiptByInvitationId(session.invitationId)
+            : null) ??
+          undefined;
+      } catch {
+        // Ignore transient lookup issues if compliance tables aren't initialized
+      }
+    }
+
     const submissionFingerprint = submissionArtifact.submissionFingerprint;
     const templateContentHash = submissionArtifact.templateContentHash;
     const reportPayloadString = `${sessionId}:${submissionFingerprint}:${templateContentHash}:${calibratedCompositeScore}:${consensusRecommendation}`;
@@ -307,6 +323,7 @@ export class ReportService {
       ...(submissionArtifact.defenseResponses?.length
         ? { defenseResponses: submissionArtifact.defenseResponses }
         : {}),
+      ...(disclosureReceipt ? { disclosureReceipt } : {}),
       verificationSeal,
       generatedAt: new Date(),
     };
@@ -533,6 +550,25 @@ export class ReportService {
     </div>
     `
         : "";
+
+    const disclosureSection = report.disclosureReceipt
+      ? `
+    <div class="section-title">EU AI Act Article 50 Transparency &amp; Disclosure Receipt</div>
+    <div class="dimension-card" style="background:#f8fafc;border-color:#cbd5e1;">
+      <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px;font-size:12.5px;">
+        <div><strong>Receipt ID:</strong> <span class="mono">${escapeHtml(report.disclosureReceipt.id)}</span></div>
+        <div><strong>Consented At:</strong> ${new Date(report.disclosureReceipt.consentedAt).toUTCString()}</div>
+        <div><strong>Disclosed AI Policy Mode:</strong> <span class="ev-badge">${escapeHtml(report.disclosureReceipt.disclosedAiMode)}</span></div>
+        <div><strong>Policy Version:</strong> <span class="mono">${escapeHtml(report.disclosureReceipt.policyVersionId)}</span></div>
+      </div>
+      <p style="margin:8px 0 6px 0;font-size:12.5px;color:#334155;">${escapeHtml(report.disclosureReceipt.employerHumanReviewNotice)}</p>
+      <div style="font-size:11px;color:#475569;">
+        <div><strong>Employer Notice SHA-256 Hash:</strong> <span class="mono">${escapeHtml(report.disclosureReceipt.employerNoticeHash)}</span></div>
+        <div><strong>Receipt Signature (HMAC-SHA256):</strong> <span class="mono">${escapeHtml(report.disclosureReceipt.receiptSignature)}</span></div>
+      </div>
+    </div>
+    `
+      : "";
 
     const signoffs = report.committeeSignoffs.length > 0
       ? report.committeeSignoffs
@@ -863,6 +899,8 @@ export class ReportService {
     </table>
 
     ${defenseSection}
+
+    ${disclosureSection}
 
     <div class="section-title">Reviewer Committee Sign-offs</div>
     <div class="signoffs-grid">${signoffs}</div>

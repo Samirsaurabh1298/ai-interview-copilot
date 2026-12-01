@@ -55,6 +55,7 @@ import {
 import { ApiClient } from "../services/apiClient.js";
 import { CompanyAssessmentStudio } from "./CompanyAssessmentStudio.js";
 import { SessionReplayPlayer } from "./SessionReplayPlayer.js";
+import { ComplianceAuditPanel } from "./ComplianceAuditPanel.js";
 import type {
   Organization,
   OrganizationMember,
@@ -92,6 +93,9 @@ import type {
   IntegrityCategory,
   IntegritySeverity,
   CreateProctorIncidentRequest,
+  AccommodationMultiplier,
+  DataRetentionDays,
+  OverrideAuditReport,
 } from "@ai-copilot/contracts";
 
 const RUBRIC_DIMENSIONS: {
@@ -288,8 +292,17 @@ export const CompanyDashboard: React.FC<CompanyDashboardProps> = ({
   const [isSubmittingIncident, setIsSubmittingIncident] = useState(false);
 
   // Tab State
-  const [activeTab, setActiveTab] = useState<"templates" | "rbac" | "audit" | "invitations" | "analytics" | "webhooks" | "proctor">("templates");
+  const [activeTab, setActiveTab] = useState<"templates" | "rbac" | "audit" | "invitations" | "analytics" | "webhooks" | "proctor" | "compliance">("templates");
   const [activeTemplateTab, setActiveTemplateTab] = useState<"brief" | "starter" | "tests" | "rubric">("brief");
+
+  // LOOP 14.0.1 Compliance & Accommodations State
+  const [complianceAudit, setComplianceAudit] = useState<OverrideAuditReport | null>(null);
+  const [isLoadingCompliance, setIsLoadingCompliance] = useState(false);
+  const [complianceError, setComplianceError] = useState<string | null>(null);
+  const [isUpdatingRetention, setIsUpdatingRetention] = useState(false);
+  const [isRunningRetentionSweep, setIsRunningRetentionSweep] = useState(false);
+  const [candidateAccommodationMultiplier, setCandidateAccommodationMultiplier] = useState<AccommodationMultiplier>(1);
+  const [candidateAccommodationNote, setCandidateAccommodationNote] = useState("");
 
   // Modal State
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
@@ -415,10 +428,93 @@ export const CompanyDashboard: React.FC<CompanyDashboardProps> = ({
 
   const loadInvitations = async (orgId: string) => {
     try {
-      const data = await ApiClient.listInvitations(orgId);
+      const data = await ApiClient.listInvitations(orgId, activeJwtToken || undefined);
       setInvitations(data.invitations);
     } catch {
       // Non-blocking
+    }
+  };
+
+  const loadComplianceAudit = async (orgId?: string) => {
+    const targetOrgId = orgId || selectedOrg?.id;
+    if (!targetOrgId) return;
+    try {
+      setIsLoadingCompliance(true);
+      setComplianceError(null);
+      const report = await ApiClient.getComplianceOverrideAudit(
+        targetOrgId,
+        activeJwtToken || undefined
+      );
+      setComplianceAudit(report);
+    } catch (err) {
+      setComplianceError(
+        err instanceof Error ? err.message : "Failed to load compliance override audit"
+      );
+    } finally {
+      setIsLoadingCompliance(false);
+    }
+  };
+
+  const handleUpdateRetentionDays = async (days: DataRetentionDays) => {
+    if (!selectedOrg) return;
+    try {
+      setIsUpdatingRetention(true);
+      setComplianceError(null);
+      const updated = await ApiClient.updateOrganizationRetention(
+        selectedOrg.id,
+        days,
+        activeJwtToken || undefined
+      );
+      setSelectedOrg(updated);
+      setOrganizations((prev) => prev.map((o) => (o.id === updated.id ? updated : o)));
+      await loadComplianceAudit(selectedOrg.id);
+      setSuccessMessage(`Data retention window updated to ${days} days.`);
+      setTimeout(() => setSuccessMessage(null), 4000);
+    } catch (err) {
+      setComplianceError(err instanceof Error ? err.message : "Failed to update retention window");
+    } finally {
+      setIsUpdatingRetention(false);
+    }
+  };
+
+  const handleTriggerRetentionSweep = async () => {
+    if (!selectedOrg) return;
+    try {
+      setIsRunningRetentionSweep(true);
+      setComplianceError(null);
+      const result = await ApiClient.triggerRetentionSweep(
+        selectedOrg.id,
+        activeJwtToken || undefined
+      );
+      await loadComplianceAudit(selectedOrg.id);
+      await loadSessions(selectedOrg.id);
+      setSuccessMessage(`Retention purge sweep completed: ${result.totalPurged} expired session(s) erased.`);
+      setTimeout(() => setSuccessMessage(null), 4000);
+    } catch (err) {
+      setComplianceError(err instanceof Error ? err.message : "Failed to run retention purge sweep");
+    } finally {
+      setIsRunningRetentionSweep(false);
+    }
+  };
+
+  const handleExportComplianceAudit = async (format: "json" | "html") => {
+    if (!selectedOrg) return;
+    try {
+      const content = await ApiClient.exportComplianceOverrideAudit(
+        selectedOrg.id,
+        format,
+        activeJwtToken || undefined
+      );
+      const mimeType = format === "json" ? "application/json" : "text/html";
+      const blob = new Blob([content], { type: mimeType });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `compliance-override-audit-${selectedOrg.slug}.${format}`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setComplianceError(err instanceof Error ? err.message : `Failed to export ${format.toUpperCase()} audit`);
     }
   };
 
@@ -974,6 +1070,8 @@ describe("useDebouncedFetch verification suite", () => {
     setCandidateName("Jordan Lee");
     setCandidateEmail("jordan.lee@example.com");
     setCandidateExpiresDays(7);
+    setCandidateAccommodationMultiplier(1);
+    setCandidateAccommodationNote("");
     setGeneratedInviteUrl(null);
     setIsCandidateInviteModalOpen(true);
   };
@@ -991,6 +1089,12 @@ describe("useDebouncedFetch verification suite", () => {
         candidateName: candidateName.trim(),
         candidateEmail: candidateEmail.trim(),
         expiresInDays: candidateExpiresDays,
+        ...(candidateAccommodationMultiplier !== 1
+          ? { accommodationMultiplier: candidateAccommodationMultiplier }
+          : {}),
+        ...(candidateAccommodationNote.trim()
+          ? { accommodationNote: candidateAccommodationNote.trim() }
+          : {}),
       };
 
       const inv = await ApiClient.createInvitation(req, activeJwtToken || undefined);
@@ -1166,6 +1270,20 @@ describe("useDebouncedFetch verification suite", () => {
             >
               <ShieldAlert className="w-3.5 h-3.5 text-rose-500" />
               <span>Live Proctor & Integrity</span>
+            </button>
+            <button
+              onClick={() => {
+                setActiveTab("compliance");
+                if (selectedOrg) loadComplianceAudit(selectedOrg.id);
+              }}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition-all ${
+                activeTab === "compliance"
+                  ? "bg-white text-indigo-600 shadow-xs dark:bg-gray-900 dark:text-indigo-400 font-bold"
+                  : "text-slate-600 hover:text-slate-900 dark:text-gray-400 dark:hover:text-white"
+              }`}
+            >
+              <Scale className="w-3.5 h-3.5 text-emerald-600" />
+              <span>Compliance &amp; Audit</span>
             </button>
           </div>
 
@@ -3325,6 +3443,20 @@ describe("useDebouncedFetch verification suite", () => {
               </div>
             </div>
           </div>
+        ) : activeTab === "compliance" ? (
+          <ComplianceAuditPanel
+            organization={selectedOrg}
+            auditReport={complianceAudit}
+            isLoading={isLoadingCompliance}
+            isUpdatingRetention={isUpdatingRetention}
+            isRunningSweep={isRunningRetentionSweep}
+            error={complianceError}
+            onRefresh={() => selectedOrg && loadComplianceAudit(selectedOrg.id)}
+            onUpdateRetention={handleUpdateRetentionDays}
+            onTriggerRetentionSweep={handleTriggerRetentionSweep}
+            onExportJson={() => handleExportComplianceAudit("json")}
+            onExportHtml={() => handleExportComplianceAudit("html")}
+          />
         ) : null}
       </div>
 
@@ -3552,6 +3684,48 @@ describe("useDebouncedFetch verification suite", () => {
                     onChange={(e) => setCandidateExpiresDays(Number(e.target.value))}
                     className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-slate-900 dark:text-white"
                   />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                  <div>
+                    <label
+                      htmlFor="invite-accommodation-multiplier"
+                      className="font-semibold text-slate-700 dark:text-gray-300 block mb-1"
+                    >
+                      Time Accommodation
+                    </label>
+                    <select
+                      id="invite-accommodation-multiplier"
+                      value={candidateAccommodationMultiplier}
+                      onChange={(e) =>
+                        setCandidateAccommodationMultiplier(
+                          Number(e.target.value) as AccommodationMultiplier
+                        )
+                      }
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-slate-900 dark:text-white"
+                    >
+                      <option value={1}>1.0x (Standard)</option>
+                      <option value={1.25}>1.25x (+25% Extra Time)</option>
+                      <option value={1.5}>1.5x (+50% Extra Time)</option>
+                      <option value={2}>2.0x (Double Time)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="invite-accommodation-note"
+                      className="font-semibold text-slate-700 dark:text-gray-300 block mb-1"
+                    >
+                      Accommodation Note (Private)
+                    </label>
+                    <input
+                      id="invite-accommodation-note"
+                      type="text"
+                      placeholder="Hidden from blind reviewers"
+                      value={candidateAccommodationNote}
+                      onChange={(e) => setCandidateAccommodationNote(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-slate-900 dark:text-white"
+                    />
+                  </div>
                 </div>
 
                 <div className="pt-3 border-t border-slate-200 dark:border-gray-800 flex justify-end gap-2">

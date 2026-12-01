@@ -85,7 +85,10 @@ export class AssessmentSessionService {
     }
 
     const sessionId = "sess_" + crypto.randomBytes(8).toString("hex") + "_" + Date.now();
-    const durationMinutes = req.durationMinutes ?? template.durationMinutes;
+    const baseDurationMinutes = req.durationMinutes ?? template.attemptDurationMinutes ?? template.durationMinutes;
+    const accommodationMultiplier = req.accommodationMultiplier ?? 1;
+    const accommodationApplied = accommodationMultiplier > 1;
+    const durationMinutes = Math.round(baseDurationMinutes * accommodationMultiplier);
     const gracePeriodSeconds = 60; // 60 seconds grace period for network latency on final submit
     const startedAt = new Date();
     const expiresAt = new Date(startedAt.getTime() + durationMinutes * 60 * 1000);
@@ -113,6 +116,9 @@ export class AssessmentSessionService {
       totalPausedMs: 0,
       durationMinutes,
       gracePeriodSeconds,
+      accommodationMultiplier,
+      accommodationApplied,
+      ...(req.disclosureReceiptId ? { disclosureReceiptId: req.disclosureReceiptId } : {}),
       allocatedAiBudgetUsd: customBudget,
       consumedAiBudgetUsd: 0,
       toolPolicy,
@@ -141,6 +147,15 @@ export class AssessmentSessionService {
     this.repo.create(session).catch((err) => {
       console.error("[AssessmentSessionService] DB session create error:", err);
     });
+
+    if (accommodationApplied) {
+      this.eventsService?.recordEventDirect(sessionId, "accommodation_applied", {
+        accommodation_applied: true,
+        accommodationMultiplier,
+        baseDurationMinutes,
+        effectiveDurationMinutes: durationMinutes,
+      });
+    }
 
     return session;
   }

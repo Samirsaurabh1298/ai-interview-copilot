@@ -3,6 +3,7 @@ import {
   CreateOrganizationRequestSchema,
   InviteMemberRequestSchema,
   UpdateMemberRoleRequestSchema,
+  UpdateRetentionPolicyRequestSchema,
 } from "@ai-copilot/contracts";
 import {
   OrganizationService,
@@ -213,6 +214,42 @@ export const organizationsRoutes: FastifyPluginAsync<{
       }
       if (err instanceof TenantOperationForbiddenError) {
         return reply.status(403).send({ error: "FORBIDDEN_OPERATION", message: err.message });
+      }
+      throw err;
+    }
+  });
+
+  // 8. Update Organization Data Retention Policy (Owner / Admin Only)
+  fastify.patch("/:orgId/retention", async (request, reply) => {
+    const { orgId } = request.params as { orgId: string };
+    const parse = UpdateRetentionPolicyRequestSchema.safeParse(request.body);
+    if (!parse.success) {
+      return reply.status(400).send({
+        error: "VALIDATION_FAILED",
+        issues: parse.error.issues,
+      });
+    }
+
+    try {
+      if (authService && request.headers.authorization) {
+        const auth = authService.parseAuthHeader(request.headers.authorization);
+        authService.assertTenantAccess(auth, orgId);
+        if (!["owner", "admin"].includes(auth.role)) {
+          return reply.status(403).send({
+            error: "FORBIDDEN",
+            message: `Role '${auth.role}' is not authorized to configure organization data retention policy`,
+          });
+        }
+      }
+
+      const updated = await orgService.updateRetentionDaysAsync(orgId, parse.data.dataRetentionDays);
+      return reply.status(200).send(updated);
+    } catch (err) {
+      if (isTenantOrAuthForbiddenError(err)) {
+        return reply.status(403).send({ error: "FORBIDDEN", message: err instanceof Error ? err.message : "Forbidden" });
+      }
+      if (err instanceof TenantNotFoundError) {
+        return reply.status(404).send({ error: "ORGANIZATION_NOT_FOUND", message: err.message });
       }
       throw err;
     }

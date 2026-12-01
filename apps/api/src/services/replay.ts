@@ -149,6 +149,10 @@ export class SessionReplayService {
     let seenFirstPassingTest = false;
 
     for (const evt of events) {
+      // Blind reviewer protection: omit internal accommodation metadata events
+      if (evt.type === "accommodation_applied") {
+        continue;
+      }
       const prevFiles = { ...currentFiles };
       const payload = (evt.payload ?? {}) as Record<string, unknown>;
       const evtTime = new Date(evt.timestamp);

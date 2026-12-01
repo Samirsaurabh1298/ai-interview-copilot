@@ -5,6 +5,7 @@ import type {
   Organization,
   OrganizationMember,
   MembershipRole,
+  DataRetentionDays,
 } from "@ai-copilot/contracts";
 
 export interface MemberAuthState {
@@ -31,6 +32,7 @@ export class OrganizationRepository {
         slug: org.slug,
         name: org.name,
         plan: org.plan,
+        dataRetentionDays: org.dataRetentionDays ?? 90,
         settings: org.settings,
         createdAt: org.createdAt,
         updatedAt: org.updatedAt,
@@ -82,6 +84,23 @@ export class OrganizationRepository {
     const db = await this.dbProvider();
     const rows = await db.select().from(organizations);
     return rows.map((r) => this.mapOrganization(r));
+  }
+
+  public async updateRetentionDays(
+    orgId: string,
+    dataRetentionDays: DataRetentionDays
+  ): Promise<Organization | null> {
+    const db = await this.dbProvider();
+    const rows = await db
+      .update(organizations)
+      .set({
+        dataRetentionDays,
+        updatedAt: sql`clock_timestamp()`,
+      })
+      .where(eq(organizations.id, orgId))
+      .returning();
+    if (rows.length === 0 || !rows[0]) return null;
+    return this.mapOrganization(rows[0]);
   }
 
   public async addMember(member: OrganizationMember): Promise<OrganizationMember> {
@@ -283,6 +302,7 @@ export class OrganizationRepository {
       slug: row.slug,
       name: row.name,
       plan: row.plan as Organization["plan"],
+      dataRetentionDays: (row.dataRetentionDays ?? 90) as Organization["dataRetentionDays"],
       settings: row.settings as Organization["settings"],
       createdAt: new Date(row.createdAt),
       updatedAt: new Date(row.updatedAt),

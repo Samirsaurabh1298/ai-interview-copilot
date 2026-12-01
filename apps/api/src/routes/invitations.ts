@@ -127,7 +127,20 @@ export const invitationsRoutes: FastifyPluginAsync<{
       });
     }
 
-    const invitations = invitationService.listInvitations(orgId);
+    const rawInvitations = invitationService.listInvitations(orgId);
+    // Blind reviewer protection: redact accommodation status/notes from reviewer role
+    let role: string | undefined;
+    if (authService && request.headers.authorization) {
+      try {
+        role = authService.parseAuthHeader(request.headers.authorization).role;
+      } catch {
+        // already validated above
+      }
+    }
+    const invitations =
+      role === "reviewer" || role === "interviewer"
+        ? rawInvitations.map(({ accommodationMultiplier: _m, accommodationNote: _n, ...rest }) => rest)
+        : rawInvitations;
     return reply.status(200).send({ invitations, total: invitations.length });
   });
 
@@ -183,7 +196,7 @@ export const invitationsRoutes: FastifyPluginAsync<{
     }
 
     try {
-      const sessionBootstrap = invitationService.acceptInvitation(token);
+      const sessionBootstrap = await invitationService.acceptInvitationAsync(token);
       guard.reset(clientKey);
       return reply.status(200).send(sessionBootstrap);
     } catch (err: unknown) {

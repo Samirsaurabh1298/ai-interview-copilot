@@ -4,6 +4,7 @@ import type {
   CreateOrganizationRequest,
   InviteMemberRequest,
   MembershipRole,
+  DataRetentionDays,
 } from "@ai-copilot/contracts";
 import { OrganizationRepository } from "../repositories/organization.repo.js";
 
@@ -104,6 +105,7 @@ export class OrganizationService {
       slug,
       name: req.name.trim(),
       plan: req.plan ?? "pilot",
+      dataRetentionDays: req.dataRetentionDays ?? 90,
       settings: {
         defaultAiBudgetUsd: 0.25,
         enforcePatchReview: true,
@@ -150,6 +152,24 @@ export class OrganizationService {
     const res = this.createOrganization(req);
     await this.flush();
     return res;
+  }
+
+  public async updateRetentionDaysAsync(
+    orgId: string,
+    dataRetentionDays: DataRetentionDays
+  ): Promise<Organization> {
+    const org = this.organizations.get(orgId);
+    if (!org) {
+      throw new TenantNotFoundError(`Organization '${orgId}' does not exist`);
+    }
+    org.dataRetentionDays = dataRetentionDays;
+    org.updatedAt = new Date();
+    const persisted = await this.repo.updateRetentionDays(orgId, dataRetentionDays);
+    if (persisted) {
+      this.organizations.set(orgId, persisted);
+      return persisted;
+    }
+    return org;
   }
 
   public getOrganizationById(orgId: string): Organization | undefined {

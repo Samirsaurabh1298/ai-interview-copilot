@@ -6,6 +6,17 @@ Chronological delivery history for the **AI Coding Assessment Platform** on `mai
 
 ## Release Milestones
 
+### Loop 14.0.1 – 14.0.2: EU AI Act Article 50 Compliance, Accommodations, Retention Sweeps & Pre-Staging Hardening
+- **feat(loop-14.0.2):** Pre-Staging Hardening Audit & Doc Sync — verified all 7 Drizzle SQL migrations (`0000`–`0006`) across 19 schema tables with zero drift (`drizzle-kit check`), confirmed external production PostgreSQL disables boot-time DDL auto-sync (`verifyProductionSchema` extended with `accommodation_note`), verified `RUNNER_EXECUTION_ENABLED=false` default, `POST /auth/logout` token revocation, blind reviewer accommodation isolation, zero candidate budget billing for defense prompts, no-stub replay/defense/flagship behavior, and synchronized `README.md`, `PROJECT_OVERVIEW.md`, and `CHANGELOG.md`.
+- **feat(loop-14.0.1):** Regulatory Compliance Suite — added cryptographic `disclosure_receipts` on candidate consent (sealed into JSON/HTML decision reports), server-computed `accommodationMultiplier` deadlines redacted from blind reviewer APIs, `DataRetentionProcessor` (`dataRetentionDays`: `30|90|180|365`) with anonymized `retention_purge_logs`, `owner`/`admin`-only `GET /organizations/:orgId/compliance/override-audit` + JSON/HTML exports, and `ComplianceAuditPanel.tsx` in `CompanyDashboard.tsx`.
+
+### Loop 12.0.1 – 13.0.3: Auth/Runner Scalability, 90s Session Replay, Dynamic Defense & Flagship Multi-File Catalog
+- `c6c6ff4` — **feat(loop-13.0.3):** seed 5 flagship multi-file `repository_task` templates (`flagship-challenges.ts`) with `flawed_junior` traps verified against starter failures & reference passes in `services/code-runner`, plus `e2e/critical-journey.e2e.test.tsx`.
+- `cf356fb` — **feat(loop-13.0.2):** upgrade post-fix comprehension defense to dynamic diff- and patch-anchored questions (`DefensePromptsService`, `POST /sessions/:id/defense-prompts`) running as company overhead with `<untrusted_code>` tags and `<4s` deterministic heuristic fallback.
+- `04df4c4` — **feat(loop-12.0.3,13.0.1):** harden `revoked_tokens` JWT revocation & runner lease reclaim, plus build 90-second synchronized `SessionReplayTimeline` (`GET /sessions/:id/replay`) and keyboard-accessible `SessionReplayPlayer.tsx`.
+- `5d0769b` — **feat(loop-12.0.2):** add SQL-backed `runner_execution_jobs` bounded queue with `uniq_runner_active_session` per-session lock, `429` backpressure, Groq reasoning guardrails, and TypeScript workspace transpiler.
+- `84aa3b6` — **feat(loop-12.0.1):** add PostgreSQL-backed `magic_link_tokens`, persistent `auth_rate_limits`, and `organization_members.token_version` revocation.
+
 ### Loop 11.0.1 – 11.0.3: Multi-File Sandbox, Weak-AI Simulation & Post-Fix Defense
 - `2454bde` — **feat(loop-11.0.3):** unify `PracticeStudio` onto multi-file workspaces, weak-AI simulation (`flawed_junior`), strict timed exam mode, and post-fix comprehension defense.
 - `e730e73` — **feat(loop-11.0.2):** add `flawed_junior` AI policy mode with server-side model locking and diff-anchored post-fix defense responses sealed into `submission_artifacts`.

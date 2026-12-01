@@ -13,6 +13,7 @@ import type {
   OrganizationMember,
   InviteMemberRequest,
   AuthUserContext,
+  CandidateTokenRequest,
   AssessmentTemplate,
   CreateTemplateRequest,
   UpdateTemplateRequest,
@@ -58,6 +59,11 @@ import type {
   IntegrityScoreReport,
   IntegrityIncident,
   CreateProctorIncidentRequest,
+  AccommodationMultiplier,
+  DataRetentionDays,
+  DisclosureReceipt,
+  OverrideAuditReport,
+  RetentionPurgeLog,
 } from "@ai-copilot/contracts";
 
 let API_BASE_URL = "http://localhost:4000/api/v1";
@@ -424,6 +430,30 @@ export class ApiClient {
     return (await res.json()) as { user: AuthUserContext };
   }
 
+  public static async createCandidateToken(
+    req: CandidateTokenRequest,
+    memberToken: string
+  ): Promise<{ token: string; tokenType: string; expiresInSeconds: number; user: AuthUserContext }> {
+    const res = await fetch(`${API_BASE_URL}/auth/candidate-token`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${memberToken}`,
+      },
+      body: JSON.stringify(req),
+    });
+    if (!res.ok) {
+      const err = (await res.json().catch(() => ({}))) as { message?: string; error?: string };
+      throw new Error(err.message || err.error || "Failed to issue candidate token");
+    }
+    return (await res.json()) as {
+      token: string;
+      tokenType: string;
+      expiresInSeconds: number;
+      user: AuthUserContext;
+    };
+  }
+
   public static async createInvitation(
     req: CreateInvitationRequest,
     token?: string
@@ -448,9 +478,14 @@ export class ApiClient {
   }
 
   public static async listInvitations(
-    organizationId: string
+    organizationId: string,
+    token?: string
   ): Promise<{ invitations: CandidateInvitation[]; total: number }> {
-    const res = await fetch(`${API_BASE_URL}/invitations?organizationId=${organizationId}`);
+    const headers: Record<string, string> = {};
+    if (token) headers["Authorization"] = `Bearer ${token}`;
+    const res = await fetch(`${API_BASE_URL}/invitations?organizationId=${organizationId}`, {
+      headers,
+    });
     if (!res.ok) {
       throw new Error(`Failed to fetch invitations: ${res.statusText}`);
     }
@@ -486,11 +521,15 @@ export class ApiClient {
   }
 
   public static async createSession(
-    req: CreateSessionRequest
+    req: CreateSessionRequest,
+    token?: string
   ): Promise<AssessmentSession> {
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (token) headers["Authorization"] = `Bearer ${token}`;
+
     const res = await fetch(`${API_BASE_URL}/sessions`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers,
       body: JSON.stringify(req),
     });
     if (!res.ok) {
@@ -542,11 +581,15 @@ export class ApiClient {
 
   public static async autosaveWorkspace(
     sessionId: string,
-    req: UpdateWorkspaceRequest
+    req: UpdateWorkspaceRequest,
+    token?: string
   ): Promise<{ sessionId: string; lastSavedAt: Date; status: string; revision?: number; clientMutationId?: string }> {
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (token) headers["Authorization"] = `Bearer ${token}`;
+
     const res = await fetch(`${API_BASE_URL}/sessions/${sessionId}/workspace`, {
       method: "PATCH",
-      headers: { "Content-Type": "application/json" },
+      headers,
       body: JSON.stringify(req),
     });
     if (!res.ok) {
@@ -1181,6 +1224,98 @@ export class ApiClient {
       throw new Error(err.message || "Failed to resolve proctor incident");
     }
     return (await res.json()) as { incident: IntegrityIncident };
+  }
+
+  // LOOP 14.0.1 Compliance, Accommodations & Retention Methods
+  public static async updateOrganizationRetention(
+    orgId: string,
+    dataRetentionDays: DataRetentionDays,
+    token?: string
+  ): Promise<Organization> {
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (token) headers["Authorization"] = `Bearer ${token}`;
+
+    const res = await fetch(`${API_BASE_URL}/organizations/${orgId}/retention`, {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ dataRetentionDays }),
+    });
+    if (!res.ok) {
+      const err = (await res.json().catch(() => ({}))) as { message?: string };
+      throw new Error(err.message || "Failed to update retention policy");
+    }
+    return (await res.json()) as Organization;
+  }
+
+  public static async getComplianceOverrideAudit(
+    orgId: string,
+    token?: string
+  ): Promise<OverrideAuditReport> {
+    const headers: Record<string, string> = {};
+    if (token) headers["Authorization"] = `Bearer ${token}`;
+
+    const res = await fetch(`${API_BASE_URL}/organizations/${orgId}/compliance/override-audit`, {
+      headers,
+    });
+    if (!res.ok) {
+      const err = (await res.json().catch(() => ({}))) as { message?: string };
+      throw new Error(err.message || "Failed to load compliance override audit");
+    }
+    return (await res.json()) as OverrideAuditReport;
+  }
+
+  public static async exportComplianceOverrideAudit(
+    orgId: string,
+    format: "json" | "html",
+    token?: string
+  ): Promise<string> {
+    const headers: Record<string, string> = {};
+    if (token) headers["Authorization"] = `Bearer ${token}`;
+
+    const res = await fetch(
+      `${API_BASE_URL}/organizations/${orgId}/compliance/override-audit/export?format=${format}`,
+      { headers }
+    );
+    if (!res.ok) {
+      const err = (await res.json().catch(() => ({}))) as { message?: string };
+      throw new Error(err.message || `Failed to export ${format.toUpperCase()} compliance audit`);
+    }
+    return await res.text();
+  }
+
+  public static async triggerRetentionSweep(
+    orgId: string,
+    token?: string
+  ): Promise<{ logs: RetentionPurgeLog[]; totalPurged: number }> {
+    const headers: Record<string, string> = {};
+    if (token) headers["Authorization"] = `Bearer ${token}`;
+
+    const res = await fetch(`${API_BASE_URL}/organizations/${orgId}/compliance/retention-sweep`, {
+      method: "POST",
+      headers,
+    });
+    if (!res.ok) {
+      const err = (await res.json().catch(() => ({}))) as { message?: string };
+      throw new Error(err.message || "Failed to trigger retention sweep");
+    }
+    return (await res.json()) as { logs: RetentionPurgeLog[]; totalPurged: number };
+  }
+
+  public static async listDisclosureReceipts(
+    orgId: string,
+    token?: string
+  ): Promise<{ receipts: DisclosureReceipt[]; total: number }> {
+    const headers: Record<string, string> = {};
+    if (token) headers["Authorization"] = `Bearer ${token}`;
+
+    const res = await fetch(`${API_BASE_URL}/organizations/${orgId}/compliance/disclosure-receipts`, {
+      headers,
+    });
+    if (!res.ok) {
+      const err = (await res.json().catch(() => ({}))) as { message?: string };
+      throw new Error(err.message || "Failed to fetch AI disclosure receipts");
+    }
+    return (await res.json()) as { receipts: DisclosureReceipt[]; total: number };
   }
 }
 

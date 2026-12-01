@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { ToolPolicySchema } from "./assessment.js";
 import { SingleTestResultSchema } from "./validation.js";
+import { AccommodationMultiplierSchema } from "./compliance.js";
 import {
   SessionState,
   AssessmentSessionStateSchema,
@@ -67,8 +68,11 @@ export const AssessmentSessionSchema = z.object({
   pausedAt: z.coerce.date().optional(),
   totalPausedMs: z.number().int().default(0),
   pauseReason: z.string().optional(),
-  durationMinutes: z.number().int().min(15).max(240).default(60),
+  durationMinutes: z.number().int().min(15).max(720).default(60),
   gracePeriodSeconds: z.number().int().min(0).max(300).default(60),
+  accommodationMultiplier: AccommodationMultiplierSchema.optional(),
+  accommodationApplied: z.boolean().optional(),
+  disclosureReceiptId: z.string().optional(),
   allocatedAiBudgetUsd: z.number().min(0.05).max(5.0).default(0.25),
   consumedAiBudgetUsd: z.number().min(0).default(0),
   toolPolicy: ToolPolicySchema,
@@ -86,7 +90,9 @@ export const CreateSessionRequestSchema = z.object({
   candidateName: z.string().min(2).max(100),
   invitationId: z.string().optional(),
   versionId: z.string().optional(),
-  durationMinutes: z.number().int().min(15).max(240).optional(),
+  durationMinutes: z.number().int().min(15).max(720).optional(),
+  accommodationMultiplier: AccommodationMultiplierSchema.optional(),
+  disclosureReceiptId: z.string().optional(),
   customAiBudgetUsd: z.number().min(0.05).max(5.0).optional(),
 });
 export type CreateSessionRequest = z.infer<typeof CreateSessionRequestSchema>;

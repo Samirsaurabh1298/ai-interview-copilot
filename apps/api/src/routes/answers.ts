@@ -225,8 +225,33 @@ export const answersRoutes: FastifyPluginAsync<{
           );
       }
 
+      const rawEffectiveModel = effectiveModel;
+      // If the template's configured provider isn't registered on this host (e.g. OpenAI key unset),
+      // fall back safely to the host's configured default provider (or mock) without relaxing ?provider= locks.
+      try {
+        orchestrator.getProvider(effectiveProvider);
+      } catch {
+        const hostDefault = config?.DEFAULT_AI_PROVIDER;
+        let resolvedFallback = "mock";
+        if (hostDefault) {
+          try {
+            orchestrator.getProvider(hostDefault);
+            resolvedFallback = hostDefault;
+          } catch {
+            resolvedFallback = "mock";
+          }
+        }
+        effectiveProvider = resolvedFallback;
+        effectiveModel =
+          resolvedFallback === "mock"
+            ? undefined
+            : config?.DEFAULT_AI_MODEL && inferProviderForModel(config.DEFAULT_AI_MODEL, resolvedFallback) === resolvedFallback
+              ? config.DEFAULT_AI_MODEL
+              : undefined;
+      }
+
       const resolvedModelForBudget =
-        effectiveModel || config?.DEFAULT_AI_MODEL || "gpt-4o";
+        effectiveModel || rawEffectiveModel || config?.DEFAULT_AI_MODEL || "gpt-4o";
 
       const guardrails = resolveTaskPolicyGuardrails(authoritativePolicyMode, {
         maxCompletionTokens: taskMaxCompletionTokens,

@@ -43,6 +43,13 @@
       "when": 1795935274587,
       "tag": "0005_open_clea",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1796022040164,
+      "tag": "0006_cuddly_tusk",
+      "breakpoints": true
     }
   ]
 }
