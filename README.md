@@ -1,19 +1,20 @@
 # AI Coding Assessment Platform: Enterprise B2B Technical Evaluation System
 
-[![Tests](https://img.shields.io/badge/tests-340%20unit%20%2B%201%20e2e%20passing-brightgreen.svg)](https://github.com/Samirsaurabh1298/ai-interview-copilot)
+[![Tests](https://img.shields.io/badge/tests-344%20unit%20%2B%201%20e2e%20passing-brightgreen.svg)](https://github.com/Samirsaurabh1298/ai-interview-copilot)
 [![Typecheck](https://img.shields.io/badge/typecheck-12%2F12%20green-brightgreen.svg)](https://github.com/Samirsaurabh1298/ai-interview-copilot)
-[![Node.js](https://img.shields.io/badge/node-v22.0.0+-blue.svg)](https://nodejs.org)
+[![Node.js](https://img.shields.io/badge/node-v22%20LTS%20(target%20v24%20LTS)-blue.svg)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-v12.16.1-orange.svg)](https://pnpm.io)
 [![Database](https://img.shields.io/badge/database-PostgreSQL%20%2B%20Drizzle%20ORM%20(19%20Tables)-336791.svg)](https://orm.drizzle.team)
 [![Accessibility](https://img.shields.io/badge/WCAG-2.2%20AA%20Compliant-purple.svg)](https://www.w3.org/WAI/standards-guidelines/wcag/)
 
-> **A production-grade engineering assessment platform built to evaluate how software engineers debug real multi-file codebases, critically scrutinize AI assistance, and defend engineering decisions.**
+> **A production-grade B2B web engineering assessment platform (React 19 Web Application primary client) built to evaluate how software engineers debug real multi-file codebases, critically scrutinize AI assistance, and defend engineering decisions.**
 
 ---
 
 ## Documentation Map
 
-- **System Architecture & Subsystem Specs (Single Source of Truth, `HEAD = Loop 14.0.2`):** [PROJECT_OVERVIEW.md](./PROJECT_OVERVIEW.md)
+- **System Architecture & Subsystem Specs (Single Source of Truth, `HEAD = Loop 14.0.3`):** [PROJECT_OVERVIEW.md](./PROJECT_OVERVIEW.md)
+- **Staging Cutover & 4-Gate Launch Runbook:** [deploy/STAGING_CUTOVER_RUNBOOK.md](./deploy/STAGING_CUTOVER_RUNBOOK.md)
 - **Chronological Release & Loop History:** [CHANGELOG.md](./CHANGELOG.md)
 
 ---
@@ -35,7 +36,7 @@
 ## Quick Start Guide
 
 ### 1. Prerequisites
-- **Node.js**: `v22.0.0` or higher
+- **Node.js**: `v22.x` Maintenance LTS (upgrade target: **Node 24 LTS**)
 - **pnpm**: `v9.0.0` or higher (configured at `12.16.1`)
 
 ### 2. Install & Build Contracts
@@ -55,10 +56,10 @@ pnpm --filter @ai-copilot/api build
 # Terminal 1: Fastify API Backend (Port 4000)
 pnpm --filter @ai-copilot/api dev
 
-# Terminal 2: Web Renderer (Port 5173)
+# Terminal 2: Primary React 19 B2B Web App (Port 5173)
 pnpm --filter @ai-copilot/desktop dev:renderer --host 0.0.0.0 --port 5173
 
-# Terminal 3: Electron Desktop Client (Optional)
+# Terminal 3 (Optional Local/Dev Only): Desktop Electron Wrapper
 pnpm --filter @ai-copilot/desktop start
 ```
 
@@ -69,9 +70,10 @@ Open **`http://localhost:5173`**. *(Note: `RUNNER_EXECUTION_ENABLED` defaults to
 ## Monorepo Verification
 
 ```bash
-pnpm run typecheck   # 12 / 12 TypeScript projects passing strict tsc --noEmit
-pnpm test            # 340 / 340 unit & integration tests passing across 58 test files (12 packages)
-pnpm run test:e2e    # 1 / 1 end-to-end journey test passing (e2e/critical-journey.e2e.test.tsx)
+pnpm run typecheck                    # 12 / 12 workspace projects passing strict tsc --noEmit
+pnpm test                             # 344 / 344 unit & integration tests passing across 58 test files (12 packages)
+pnpm run test:e2e                     # 1 / 1 end-to-end journey test passing (e2e/critical-journey.e2e.test.tsx)
+pnpm run verify:load -- --self-hosted # 20-candidate concurrency & invariant load drill (0 invariant failures)
 ```
 
 ---

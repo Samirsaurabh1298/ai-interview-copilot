@@ -66,12 +66,16 @@ import type {
   RetentionPurgeLog,
 } from "@ai-copilot/contracts";
 
-let API_BASE_URL = "http://localhost:4000/api/v1";
+const rawEnvApiBase = (
+  import.meta as unknown as { env?: Record<string, string | undefined> }
+).env?.VITE_API_BASE_URL;
+let API_BASE_URL = (rawEnvApiBase || "http://localhost:4000/api/v1").replace(/\/+$/, "");
 
 export class ApiClient {
   public static async checkHealth(): Promise<boolean> {
     try {
-      const res = await fetch("http://localhost:4000/health");
+      const originBase = API_BASE_URL.replace(/\/api\/v1\/?$/, "");
+      const res = await fetch(`${originBase}/health`);
       return res.ok;
     } catch {
       return false;

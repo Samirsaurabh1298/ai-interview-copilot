@@ -9,6 +9,7 @@
     "test": "pnpm --recursive run test",
     "test:e2e": "pnpm --filter @ai-copilot/desktop exec vitest run --config ../../e2e/vitest.e2e.config.ts",
     "typecheck": "pnpm --recursive run typecheck",
+    "verify:load": "node scripts/staging-load-drill.mjs",
     "lint": "pnpm --recursive run lint",
     "format": "prettier --write \"**/*.{ts,tsx,js,jsx,json,md}\""
   },
