@@ -352,6 +352,13 @@ describe("LOOP 13.0.2: Dynamic Diff-Anchored Defense Prompts", () => {
     expect(wrapped).toContain("&lt;/untrusted_code&gt;");
     expect(wrapped).not.toContain("src/evil\"");
 
+    const ver2Res = await app.inject({
+      method: "GET",
+      url: `/api/v1/templates/${templateId}/versions?organizationId=${orgAId}`,
+      headers: { authorization: `Bearer ${orgAToken}` },
+    });
+    const versionId = (ver2Res.json().versions as Array<{ id: string }>)[0]!.id;
+
     // Create fresh active session to test LLM success & LLM failure fallback on DefensePromptsService directly
     const invRes = await app.inject({
       method: "POST",
@@ -360,6 +367,7 @@ describe("LOOP 13.0.2: Dynamic Diff-Anchored Defense Prompts", () => {
       payload: {
         organizationId: orgAId,
         templateId,
+        versionId,
         candidateName: "Alex Fallback",
         candidateEmail: "alex.fb@candidate.test",
         expiresInDays: 7,

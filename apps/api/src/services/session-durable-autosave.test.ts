@@ -67,6 +67,15 @@ describe("LOOP 10.0.4.2.4: Durable Autosave Idempotency Suite", () => {
   });
 
   async function createCandidateSession(emailPrefix: string, name: string) {
+    const ownerAuth = await getSeededAcmeAuth(app, "lead@acme.corp");
+    const pubVer = await app.inject({
+      method: "POST",
+      url: `/api/v1/templates/${templateId}/versions`,
+      headers: { Authorization: `Bearer ${ownerAuth.token}` },
+      payload: { organizationId: orgId, versionType: "patch", changelogNotes: "Durable autosave fixture v1" },
+    });
+    const versionId = pubVer.statusCode === 201 ? pubVer.json().id : (await app.inject({ method: "GET", url: `/api/v1/templates/${templateId}/versions?organizationId=${orgId}`, headers: { Authorization: `Bearer ${ownerAuth.token}` } })).json().versions[0].id;
+
     const candidateEmail = `${emailPrefix}_${Date.now()}@example.com`;
     const invRes = await app.inject({
       method: "POST",
@@ -75,6 +84,7 @@ describe("LOOP 10.0.4.2.4: Durable Autosave Idempotency Suite", () => {
       payload: {
         organizationId: orgId,
         templateId,
+        versionId,
         candidateName: name,
         candidateEmail,
         expiresInDays: 7,

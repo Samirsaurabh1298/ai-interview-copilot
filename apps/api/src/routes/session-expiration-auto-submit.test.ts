@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach } from "vitest";
 import { buildApp } from "../app.js";
 import type { FastifyInstance } from "fastify";
 import type { AppConfig } from "../config.js";
-import { getSeededAcmeAuth } from "../test-helpers/auth-helper.js";
+import { getSeededAcmeAuth, ensurePublishedVersionId } from "../test-helpers/auth-helper.js";
 
 const testConfig: AppConfig = {
   PORT: 4015,
@@ -22,7 +22,8 @@ describe("Assessment Expiration, Auto-Submit & Timer Continuity", () => {
 
   it("returns server-authoritative expiresAt and remainingSeconds on invitation acceptance", async () => {
     // 1. Get org, token, and template
-    const { orgId, token: interviewerToken } = await getSeededAcmeAuth(app, "priya@acme.corp");
+    const { orgId, token: ownerToken } = await getSeededAcmeAuth(app, "lead@acme.corp");
+    const { token: interviewerToken } = await getSeededAcmeAuth(app, "priya@acme.corp");
 
     const tmplRes = await app.inject({
       method: "GET",
@@ -31,6 +32,7 @@ describe("Assessment Expiration, Auto-Submit & Timer Continuity", () => {
     });
     const { templates } = JSON.parse(tmplRes.body);
     const templateId = templates[0].id;
+    const versionId = await ensurePublishedVersionId(app, orgId, templateId, ownerToken);
 
     // 2. Issue candidate invitation
     const invRes = await app.inject({
@@ -40,6 +42,7 @@ describe("Assessment Expiration, Auto-Submit & Timer Continuity", () => {
       payload: {
         organizationId: orgId,
         templateId,
+        versionId,
         candidateName: "Alex Timeout",
         candidateEmail: "alex.timeout@example.com",
         expiresInDays: 7,
@@ -79,7 +82,8 @@ describe("Assessment Expiration, Auto-Submit & Timer Continuity", () => {
   });
 
   it("safely accepts auto-submission on an expired session and transitions to completed", async () => {
-    const { orgId, token: interviewerToken } = await getSeededAcmeAuth(app, "priya@acme.corp");
+    const { orgId, token: ownerToken } = await getSeededAcmeAuth(app, "lead@acme.corp");
+    const { token: interviewerToken } = await getSeededAcmeAuth(app, "priya@acme.corp");
 
     const tmplRes = await app.inject({
       method: "GET",
@@ -88,6 +92,7 @@ describe("Assessment Expiration, Auto-Submit & Timer Continuity", () => {
     });
     const { templates } = JSON.parse(tmplRes.body);
     const templateId = templates[0].id;
+    const versionId = await ensurePublishedVersionId(app, orgId, templateId, ownerToken);
 
     const invRes = await app.inject({
       method: "POST",
@@ -96,6 +101,7 @@ describe("Assessment Expiration, Auto-Submit & Timer Continuity", () => {
       payload: {
         organizationId: orgId,
         templateId,
+        versionId,
         candidateName: "Jordan Expiry",
         candidateEmail: "jordan.expiry@example.com",
         expiresInDays: 7,

@@ -5,7 +5,11 @@ import {
   type AuthUserContext,
 } from "@ai-copilot/contracts";
 import type { AssessmentTemplateService } from "../services/template.js";
-import { TemplateNotFoundError, TemplateConflictError } from "../services/template.js";
+import {
+  TemplateNotFoundError,
+  TemplateConflictError,
+  TemplateImmutableError,
+} from "../services/template.js";
 import type { AuthService } from "../services/auth.js";
 import { isTenantOrAuthForbiddenError } from "../services/auth.js";
 
@@ -214,6 +218,12 @@ export const templatesRoutes: FastifyPluginAsync<{
       if (isTenantOrAuthForbiddenError(err)) {
         return reply.status(403).send({ error: "FORBIDDEN", message: err instanceof Error ? err.message : "Forbidden" });
       }
+      if (err instanceof TemplateImmutableError) {
+        return reply.status(409).send({
+          error: "TEMPLATE_PUBLISHED_IMMUTABLE",
+          message: err.message,
+        });
+      }
       if (err instanceof TemplateNotFoundError) {
         return reply.status(404).send({ error: "TEMPLATE_NOT_FOUND", message: err.message });
       }
@@ -250,6 +260,12 @@ export const templatesRoutes: FastifyPluginAsync<{
       if (isTenantOrAuthForbiddenError(err)) {
         return reply.status(403).send({ error: "FORBIDDEN", message: err instanceof Error ? err.message : "Forbidden" });
       }
+      if (err instanceof TemplateImmutableError) {
+        return reply.status(409).send({
+          error: "TEMPLATE_PUBLISHED_IMMUTABLE",
+          message: err.message,
+        });
+      }
       if (err instanceof TemplateNotFoundError) {
         return reply.status(404).send({ error: "TEMPLATE_NOT_FOUND", message: err.message });
       }
@@ -285,6 +301,12 @@ export const templatesRoutes: FastifyPluginAsync<{
     } catch (err) {
       if (isTenantOrAuthForbiddenError(err)) {
         return reply.status(403).send({ error: "FORBIDDEN", message: err instanceof Error ? err.message : "Forbidden" });
+      }
+      if (err instanceof TemplateImmutableError) {
+        return reply.status(409).send({
+          error: "TEMPLATE_PUBLISHED_IMMUTABLE",
+          message: err.message,
+        });
       }
       if (err instanceof TemplateNotFoundError) {
         return reply.status(404).send({ error: "TEMPLATE_NOT_FOUND", message: err.message });

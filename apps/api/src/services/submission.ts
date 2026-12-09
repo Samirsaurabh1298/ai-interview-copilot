@@ -26,6 +26,7 @@ import { SubmissionRepository } from "../repositories/submission.repo.js";
 import { SessionRepository } from "../repositories/session.repo.js";
 import type { RunnerExecutionCoordinator } from "./runner-coordinator.js";
 import type { DefensePromptsService } from "./defense-prompts.js";
+import type { AssessmentVersioningService } from "./versioning.js";
 
 const codeRunnerClient = new CodeRunnerClient();
 
@@ -116,6 +117,7 @@ export class SubmissionService {
   private invitationService?: CandidateInvitationService | undefined;
   private runnerCoordinator?: RunnerExecutionCoordinator | undefined;
   private defensePromptsService?: DefensePromptsService | undefined;
+  private versioningService?: AssessmentVersioningService | undefined;
 
   constructor(
     private sessionService: AssessmentSessionService,
@@ -140,6 +142,10 @@ export class SubmissionService {
 
   public setDefensePromptsService(service: DefensePromptsService): void {
     this.defensePromptsService = service;
+  }
+
+  public setVersioningService(service: AssessmentVersioningService): void {
+    this.versioningService = service;
   }
 
   private async executeSandboxSafely(
@@ -395,8 +401,13 @@ export class SubmissionService {
   ): Promise<SubmissionArtifact> {
     const sessionId = session.id;
 
-    // 1. Fetch template for starterCode and verificationTestCode
-    const template = this.templateService.getTemplateById(session.organizationId, session.templateId);
+    // 1. Fetch immutable version snapshot (when bound to versionId) or template fallback
+    const resolvedSnapshot = this.versioningService
+      ? this.versioningService.getSnapshotForSession(session, this.templateService)
+      : undefined;
+    const template =
+      resolvedSnapshot?.snapshot ??
+      this.templateService.getTemplateById(session.organizationId, session.templateId);
     if (!template) {
       throw new Error(`Template '${session.templateId}' not found in organization '${session.organizationId}'`);
     }
@@ -602,11 +613,13 @@ export class SubmissionService {
       },
     };
 
-    // 5. Template Content Hash
-    const templateContentHash = crypto
-      .createHash("sha256")
-      .update(template.starterCode + "\n---TESTS---\n" + template.verificationTestCode)
-      .digest("hex");
+    // 5. Template Content Hash (canonical snapshot hash matches version.contentHash when versioned)
+    const templateContentHash =
+      resolvedSnapshot?.contentHash ??
+      crypto
+        .createHash("sha256")
+        .update(template.starterCode + "\n---TESTS---\n" + template.verificationTestCode)
+        .digest("hex");
 
     const submissionId = `sub_${crypto.randomBytes(8).toString("hex")}_${Date.now()}`;
     const submitDate = new Date();

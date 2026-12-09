@@ -124,3 +124,34 @@ export async function createAuthedMember(
   const { token } = JSON.parse(authRes.body) as { token: string };
   return { member, token };
 }
+
+export async function ensurePublishedVersionId(
+  app: FastifyInstance,
+  orgId: string,
+  templateId: string,
+  token: string
+): Promise<string> {
+  const pubRes = await app.inject({
+    method: "POST",
+    url: `/api/v1/templates/${templateId}/versions`,
+    headers: { Authorization: `Bearer ${token}` },
+    payload: {
+      organizationId: orgId,
+      versionType: "patch",
+      changelogNotes: "Test fixture published snapshot",
+    },
+  });
+  if (pubRes.statusCode === 201) {
+    return (JSON.parse(pubRes.body) as { id: string }).id;
+  }
+  const listRes = await app.inject({
+    method: "GET",
+    url: `/api/v1/templates/${templateId}/versions?organizationId=${orgId}`,
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const versions = (JSON.parse(listRes.body) as { versions?: Array<{ id: string }> }).versions ?? [];
+  if (!versions[0]?.id) {
+    throw new Error(`Failed to publish/fetch version for ${templateId}: ${pubRes.statusCode} ${pubRes.body}`);
+  }
+  return versions[0].id;
+}

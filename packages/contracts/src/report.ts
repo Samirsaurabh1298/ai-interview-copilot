@@ -63,6 +63,7 @@ export type CommitteeSignoff = z.infer<typeof CommitteeSignoffSchema>;
 
 export const TamperVerificationSealSchema = z.object({
   submissionFingerprint: z.string(), // Canonical SHA-256 of candidate submission artifact
+  templateVersionId: z.string().optional(), // Immutable published template version ID used to grade
   templateContentHash: z.string(),   // Canonical SHA-256 of immutable challenge template version
   reportSignature: z.string(),       // Canonical HMAC-SHA256 signature of report contents
   tamperCheckStatus: z.enum(["verified", "compromised", "unverified"]),

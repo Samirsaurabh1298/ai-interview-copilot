@@ -32,11 +32,20 @@ export class AssessmentVersioningService {
 
   public async loadFromDatabase(templateId?: string): Promise<void> {
     try {
+      const versions = templateId
+        ? await this.repo.listByTemplate(templateId)
+        : await this.repo.listAll();
       if (templateId) {
-        const versions = await this.repo.listByTemplate(templateId);
         this.versionsByTemplateId.set(templateId, versions);
-        for (const v of versions) {
-          this.versionsById.set(v.id, v);
+      }
+      for (const v of versions) {
+        this.versionsById.set(v.id, v);
+        if (!templateId) {
+          const list = this.versionsByTemplateId.get(v.templateId) ?? [];
+          if (!list.some((item) => item.id === v.id)) {
+            list.push(v);
+            this.versionsByTemplateId.set(v.templateId, list);
+          }
         }
       }
     } catch (err) {
@@ -97,26 +106,31 @@ export class AssessmentVersioningService {
       );
     }
 
+    const existingVersions = this.versionsByTemplateId.get(req.templateId) ?? [];
+    const latestVersion = existingVersions[existingVersions.length - 1];
+    const base = latestVersion?.snapshot ?? template;
+
     const snapshot: AssessmentVersionSnapshot = {
-      title: template.title,
-      description: template.description,
-      targetRole: template.targetRole,
-      difficulty: template.difficulty,
-      language: template.language,
-      durationMinutes: template.durationMinutes,
-      attemptDurationMinutes: template.attemptDurationMinutes ?? template.durationMinutes ?? 90,
-      submissionDeadlineDays: template.submissionDeadlineDays ?? 7,
-      tasks: template.tasks ?? [],
-      starterCode: template.starterCode,
-      solutionCode: template.solutionCode,
-      verificationTestCode: template.verificationTestCode,
-      toolPolicy: { ...template.toolPolicy },
-      rubricDimensionWeights: { ...template.rubricDimensionWeights },
+      title: req.title ?? base.title,
+      description: req.description ?? base.description,
+      targetRole: req.targetRole ?? base.targetRole,
+      difficulty: req.difficulty ?? base.difficulty,
+      language: req.language ?? base.language,
+      durationMinutes: req.durationMinutes ?? base.durationMinutes,
+      attemptDurationMinutes:
+        req.attemptDurationMinutes ?? base.attemptDurationMinutes ?? base.durationMinutes ?? 90,
+      submissionDeadlineDays: req.submissionDeadlineDays ?? base.submissionDeadlineDays ?? 7,
+      tasks: req.tasks ?? base.tasks ?? [],
+      starterCode: req.starterCode ?? base.starterCode,
+      solutionCode: req.solutionCode ?? base.solutionCode,
+      verificationTestCode: req.verificationTestCode ?? base.verificationTestCode,
+      toolPolicy: req.toolPolicy ? { ...req.toolPolicy } : { ...base.toolPolicy },
+      rubricDimensionWeights: req.rubricDimensionWeights
+        ? { ...req.rubricDimensionWeights }
+        : { ...base.rubricDimensionWeights },
     };
 
     const contentHash = this.computeContentHash(snapshot);
-    const existingVersions = this.versionsByTemplateId.get(req.templateId) ?? [];
-    const latestVersion = existingVersions[existingVersions.length - 1];
 
     const versionNumber = this.computeNextVersionNumber(
       latestVersion?.versionNumber,
@@ -172,6 +186,61 @@ export class AssessmentVersioningService {
   public listVersionsForTemplate(templateId: string, orgId: string): AssessmentVersion[] {
     const versions = this.versionsByTemplateId.get(templateId) ?? [];
     return versions.filter((v) => v.organizationId === orgId);
+  }
+
+  /**
+   * Resolves the exact immutable snapshot a session or invitation was bound to.
+   * When session.versionId is set, NEVER falls back to the mutable live template.
+   */
+  public getSnapshotForSession(
+    session: { organizationId: string; templateId: string; versionId?: string | undefined },
+    templateService?: AssessmentTemplateService
+  ): {
+    snapshot: AssessmentVersionSnapshot;
+    versionId?: string;
+    contentHash: string;
+  } {
+    if (session.versionId) {
+      const version = this.getVersionById(session.versionId, session.organizationId);
+      if (!version) {
+        throw new VersionNotFoundError(
+          `Assessment version '${session.versionId}' not found for organization '${session.organizationId}'`
+        );
+      }
+      return {
+        snapshot: version.snapshot,
+        versionId: version.id,
+        contentHash: version.contentHash,
+      };
+    }
+
+    // Legacy / synthetic direct session fallback (when created without invitation/versionId)
+    const template = templateService?.getTemplateById(session.organizationId, session.templateId);
+    if (!template) {
+      throw new VersionNotFoundError(
+        `Template '${session.templateId}' not found in organization '${session.organizationId}'`
+      );
+    }
+    const snapshot: AssessmentVersionSnapshot = {
+      title: template.title,
+      description: template.description,
+      targetRole: template.targetRole,
+      difficulty: template.difficulty,
+      language: template.language,
+      durationMinutes: template.durationMinutes,
+      attemptDurationMinutes: template.attemptDurationMinutes ?? template.durationMinutes ?? 90,
+      submissionDeadlineDays: template.submissionDeadlineDays ?? 7,
+      tasks: template.tasks ?? [],
+      starterCode: template.starterCode,
+      solutionCode: template.solutionCode,
+      verificationTestCode: template.verificationTestCode,
+      toolPolicy: template.toolPolicy,
+      rubricDimensionWeights: template.rubricDimensionWeights,
+    };
+    return {
+      snapshot,
+      contentHash: this.computeContentHash(snapshot),
+    };
   }
 
   public verifyVersionIntegrity(versionId: string): {

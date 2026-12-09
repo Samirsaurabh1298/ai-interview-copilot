@@ -343,6 +343,18 @@ describe("LOOP 15.0.1: Zero-Trust Auth Matrix & Secret Fail-Fast Suite", () => {
       headers: { Authorization: `Bearer ${ownerToken}` },
     });
     const { templates } = JSON.parse(tmplList.body);
+    const pubVer = await app.inject({
+      method: "POST",
+      url: `/api/v1/templates/${templates[0].id}/versions`,
+      headers: { Authorization: `Bearer ${ownerToken}` },
+      payload: {
+        organizationId: organization.id,
+        versionType: "major",
+        changelogNotes: "Zero-trust RBAC fixture v1",
+      },
+    });
+    expect(pubVer.statusCode).toBe(201);
+    const versionId = JSON.parse(pubVer.body).id;
     const inv = await app.inject({
       method: "POST",
       url: "/api/v1/invitations",
@@ -350,6 +362,7 @@ describe("LOOP 15.0.1: Zero-Trust Auth Matrix & Secret Fail-Fast Suite", () => {
       payload: {
         organizationId: organization.id,
         templateId: templates[0].id,
+        versionId,
         candidateName: "Candidate RBAC",
         candidateEmail: `cand_rbac_${Date.now()}@test.com`,
       },

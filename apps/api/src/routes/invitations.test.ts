@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach } from "vitest";
 import { buildApp } from "../app.js";
 import type { FastifyInstance } from "fastify";
 import type { AppConfig } from "../config.js";
-import { getSeededAcmeAuth } from "../test-helpers/auth-helper.js";
+import { getSeededAcmeAuth, ensurePublishedVersionId } from "../test-helpers/auth-helper.js";
 
 const testConfig: AppConfig = {
   PORT: 4002,
@@ -21,7 +21,8 @@ describe("Candidate Invitation & Onboarding Routes (Task 10)", () => {
   });
 
   it("allows interviewer to issue candidate invitation with secure token", async () => {
-    const { orgId, token: interviewerToken } = await getSeededAcmeAuth(app, "priya@acme.corp");
+    const { orgId, token: ownerToken } = await getSeededAcmeAuth(app, "lead@acme.corp");
+    const { token: interviewerToken } = await getSeededAcmeAuth(app, "priya@acme.corp");
 
     const tmplRes = await app.inject({
       method: "GET",
@@ -30,6 +31,7 @@ describe("Candidate Invitation & Onboarding Routes (Task 10)", () => {
     });
     const { templates } = JSON.parse(tmplRes.body);
     const templateId = templates[0].id;
+    const versionId = await ensurePublishedVersionId(app, orgId, templateId, ownerToken);
 
     // 2. Issue invitation
     const inviteRes = await app.inject({
@@ -39,6 +41,7 @@ describe("Candidate Invitation & Onboarding Routes (Task 10)", () => {
       payload: {
         organizationId: orgId,
         templateId,
+        versionId,
         candidateName: "Jordan Lee",
         candidateEmail: "jordan.lee@example.com",
         expiresInDays: 7,
@@ -54,7 +57,8 @@ describe("Candidate Invitation & Onboarding Routes (Task 10)", () => {
   });
 
   it("rejects invitation creation if member has reviewer role (RBAC)", async () => {
-    const { orgId, token: reviewerToken } = await getSeededAcmeAuth(app, "marcus@acme.corp");
+    const { orgId, token: ownerToken } = await getSeededAcmeAuth(app, "lead@acme.corp");
+    const { token: reviewerToken } = await getSeededAcmeAuth(app, "marcus@acme.corp");
 
     const tmplRes = await app.inject({
       method: "GET",
@@ -63,6 +67,7 @@ describe("Candidate Invitation & Onboarding Routes (Task 10)", () => {
     });
     const { templates } = JSON.parse(tmplRes.body);
     const templateId = templates[0].id;
+    const versionId = await ensurePublishedVersionId(app, orgId, templateId, ownerToken);
 
     const inviteRes = await app.inject({
       method: "POST",
@@ -71,6 +76,7 @@ describe("Candidate Invitation & Onboarding Routes (Task 10)", () => {
       payload: {
         organizationId: orgId,
         templateId,
+        versionId,
         candidateName: "Alex Mercer",
         candidateEmail: "alex@example.com",
       },
@@ -91,6 +97,7 @@ describe("Candidate Invitation & Onboarding Routes (Task 10)", () => {
     });
     const { templates } = JSON.parse(tmplRes.body);
     const templateId = templates[0].id;
+    const versionId = await ensurePublishedVersionId(app, orgId, templateId, ownerToken);
 
     // Create invitation
     const inviteRes = await app.inject({
@@ -100,6 +107,7 @@ describe("Candidate Invitation & Onboarding Routes (Task 10)", () => {
       payload: {
         organizationId: orgId,
         templateId,
+        versionId,
         candidateName: "Samir Dev",
         candidateEmail: "samir@example.com",
       },
@@ -129,6 +137,7 @@ describe("Candidate Invitation & Onboarding Routes (Task 10)", () => {
     });
     const { templates } = JSON.parse(tmplRes.body);
     const templateId = templates[0].id;
+    const versionId = await ensurePublishedVersionId(app, orgId, templateId, ownerToken);
 
     const inviteRes = await app.inject({
       method: "POST",
@@ -137,6 +146,7 @@ describe("Candidate Invitation & Onboarding Routes (Task 10)", () => {
       payload: {
         organizationId: orgId,
         templateId,
+        versionId,
         candidateName: "Taylor Swift",
         candidateEmail: "taylor@example.com",
       },

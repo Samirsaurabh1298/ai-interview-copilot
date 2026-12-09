@@ -12,6 +12,7 @@ import {
   SessionLockedError,
 } from "@ai-copilot/contracts";
 import type { AssessmentTemplateService } from "./template.js";
+import type { AssessmentVersioningService } from "./versioning.js";
 import type { OrganizationService } from "./organization.js";
 import type { AIUsageGatewayService } from "./gateway.js";
 import type { SessionEventsService } from "./session-events.js";
@@ -39,6 +40,7 @@ export class AssessmentSessionService {
   private invitationRepo: InvitationRepository;
   private complianceRepo: ComplianceRepository;
   private invitationService?: { redactBySessionId(sessionId: string): number };
+  private versioningService?: AssessmentVersioningService;
   private eventsService?: SessionEventsService | undefined;
 
   constructor(
@@ -68,6 +70,10 @@ export class AssessmentSessionService {
     this.invitationService = invitationService;
   }
 
+  public setVersioningService(versioningService: AssessmentVersioningService): void {
+    this.versioningService = versioningService;
+  }
+
   public async loadFromDatabase(orgId?: string): Promise<void> {
     try {
       const list = orgId ? await this.repo.listByOrg(orgId) : await this.repo.listAll();
@@ -92,11 +98,21 @@ export class AssessmentSessionService {
       throw new Error(`Organization '${req.organizationId}' does not exist`);
     }
 
-    const template = this.templateService.getTemplateById(req.organizationId, req.templateId);
+    const template = this.versioningService
+      ? this.versioningService.getSnapshotForSession(
+          {
+            organizationId: req.organizationId,
+            templateId: req.templateId,
+            versionId: req.versionId,
+          },
+          this.templateService
+        ).snapshot
+      : this.templateService.getTemplateById(req.organizationId, req.templateId);
     if (!template) {
       throw new Error(`Assessment template '${req.templateId}' does not exist in organization`);
     }
 
+    const liveTemplateMeta = this.templateService.getTemplateById(req.organizationId, req.templateId);
     const sessionId = "sess_" + crypto.randomBytes(8).toString("hex") + "_" + Date.now();
     const baseDurationMinutes = req.durationMinutes ?? template.attemptDurationMinutes ?? template.durationMinutes;
     const accommodationMultiplier = req.accommodationMultiplier ?? 1;
@@ -105,7 +121,11 @@ export class AssessmentSessionService {
     const gracePeriodSeconds = 60; // 60 seconds grace period for network latency on final submit
     const startedAt = new Date();
     const expiresAt = new Date(startedAt.getTime() + durationMinutes * 60 * 1000);
-    const customBudget = req.customAiBudgetUsd ?? template.defaultAiBudgetUsd;
+    const customBudget =
+      req.customAiBudgetUsd ??
+      liveTemplateMeta?.defaultAiBudgetUsd ??
+      template.toolPolicy.maxBudgetUsd ??
+      0.25;
 
     const toolPolicy = {
       ...template.toolPolicy,

@@ -16,6 +16,7 @@ import type { CalibrationService } from "./calibration.js";
 import type { SessionEventsService } from "./session-events.js";
 import type { OrganizationService } from "./organization.js";
 import type { ComplianceRepository } from "../repositories/compliance.repo.js";
+import type { AssessmentVersioningService } from "./versioning.js";
 import { SessionNotFoundError } from "./session.js";
 import { RUBRIC_DIMENSION_WEIGHTS } from "./calibration.js";
 
@@ -27,6 +28,8 @@ const RATING_LABELS: Record<RubricRatingAnchor, "Developing" | "Competent" | "Ad
 };
 
 export class ReportService {
+  private versioningService?: AssessmentVersioningService;
+
   constructor(
     private sessionService: AssessmentSessionService,
     private templateService: AssessmentTemplateService,
@@ -38,13 +41,22 @@ export class ReportService {
     private complianceRepo?: ComplianceRepository
   ) {}
 
+  public setVersioningService(service: AssessmentVersioningService): void {
+    this.versioningService = service;
+  }
+
   public async generateHiringReport(sessionId: string): Promise<HiringDecisionReport> {
     const session = await this.sessionService.getSession(sessionId);
     if (!session) {
       throw new SessionNotFoundError(`Session '${sessionId}' not found.`);
     }
 
-    const template = this.templateService.getTemplateById(session.organizationId, session.templateId);
+    const resolvedSnapshot = this.versioningService
+      ? this.versioningService.getSnapshotForSession(session, this.templateService)
+      : undefined;
+    const template =
+      resolvedSnapshot?.snapshot ??
+      this.templateService.getTemplateById(session.organizationId, session.templateId);
     if (!template) {
       throw new Error(`Template '${session.templateId}' not found.`);
     }
@@ -238,10 +250,11 @@ export class ReportService {
       ? `verified green (${passedCount}/${totalCount} tests passed)`
       : `partial pass (${passedCount}/${totalCount} tests passed)`;
 
+    const aiBudgetCapUsd = session.allocatedAiBudgetUsd ?? template.toolPolicy?.maxBudgetUsd ?? 0.25;
     const executiveSummary = [
       `Candidate ${session.candidateName} completed the "${template.title}" challenge (${template.targetRole}, ${template.difficulty.toUpperCase()} level).`,
       `Final automated verification result is ${testStatusText} in ${submissionArtifact.testExecutionLog.durationMs}ms inside Node 22 sandbox.`,
-      `Candidate consumed \$${submissionArtifact.telemetrySummary.consumedAiBudgetUsd.toFixed(3)} of \$${template.defaultAiBudgetUsd.toFixed(2)} AI budget across ${submissionArtifact.telemetrySummary.aiQueriesCount} AI queries.`,
+      `Candidate consumed \$${submissionArtifact.telemetrySummary.consumedAiBudgetUsd.toFixed(3)} of \$${aiBudgetCapUsd.toFixed(2)} AI budget across ${submissionArtifact.telemetrySummary.aiQueriesCount} AI queries.`,
       submissionArtifact.telemetrySummary.patchDecisions.accepted > 0 || submissionArtifact.telemetrySummary.patchDecisions.rejected > 0
         ? `Candidate demonstrated disciplined code review: ${submissionArtifact.telemetrySummary.patchDecisions.accepted} AI patches accepted, ${submissionArtifact.telemetrySummary.patchDecisions.rejected} patches rejected after diff inspection.`
         : "Candidate formulated solutions independently with minimal AI patch reliance.",
@@ -275,6 +288,7 @@ export class ReportService {
 
     const verificationSeal: TamperVerificationSeal = {
       submissionFingerprint,
+      ...(session.versionId ? { templateVersionId: session.versionId } : {}),
       templateContentHash,
       reportSignature,
       tamperCheckStatus: "verified",
@@ -303,7 +317,7 @@ export class ReportService {
       telemetrySummary: {
         totalDurationSeconds: Math.round(((session.submittedAt?.getTime() ?? Date.now()) - session.startedAt.getTime()) / 1000),
         totalPausedMs: session.totalPausedMs,
-        aiBudgetCapUsd: template.defaultAiBudgetUsd,
+        aiBudgetCapUsd,
         aiBudgetConsumedUsd: submissionArtifact.telemetrySummary.consumedAiBudgetUsd,
         aiQueriesCount: submissionArtifact.telemetrySummary.aiQueriesCount,
         patchDecisions: submissionArtifact.telemetrySummary.patchDecisions,

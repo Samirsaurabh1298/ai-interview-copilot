@@ -10,6 +10,7 @@ import {
   InvitationInvalidStateError,
 } from "../services/invitation.js";
 import type { AuthService } from "../services/auth.js";
+import type { AssessmentVersioningService } from "../services/versioning.js";
 import {
   TenantAccessDeniedError,
   AuthorizationError,
@@ -54,13 +55,25 @@ export const defaultTokenGuard = new TokenBruteForceGuard();
 export const invitationsRoutes: FastifyPluginAsync<{
   invitationService: CandidateInvitationService;
   authService?: AuthService;
+  versioningService?: AssessmentVersioningService;
   tokenGuard?: TokenBruteForceGuard;
 }> = async (fastify, opts) => {
-  const { invitationService, authService } = opts;
+  const { invitationService, authService, versioningService } = opts;
   const guard = opts.tokenGuard || defaultTokenGuard;
 
   // 1. Create Candidate Invitation
   fastify.post("/", async (request, reply) => {
+    const auth = (request as { auth?: ReturnType<AuthService["parseAuthHeader"]> }).auth;
+    if (!auth) {
+      return reply.status(401).send({ error: "UNAUTHORIZED", message: "Authentication required" });
+    }
+    if (!["owner", "admin", "interviewer"].includes(auth.role)) {
+      return reply.status(403).send({
+        error: "FORBIDDEN",
+        message: `Role '${auth.role}' is not authorized to issue candidate invitations`,
+      });
+    }
+
     const parse = CreateInvitationRequestSchema.safeParse(request.body);
     if (!parse.success) {
       return reply.status(400).send({
@@ -70,19 +83,27 @@ export const invitationsRoutes: FastifyPluginAsync<{
     }
 
     try {
-      const auth = (request as { auth?: ReturnType<AuthService["parseAuthHeader"]> }).auth;
-      if (!auth) {
-        return reply.status(401).send({ error: "UNAUTHORIZED", message: "Authentication required" });
-      }
       if (authService) {
         authService.assertTenantAccess(auth, parse.data.organizationId);
       }
-      if (!["owner", "admin", "interviewer"].includes(auth.role)) {
-        return reply.status(403).send({
-          error: "FORBIDDEN",
-          message: `Role '${auth.role}' is not authorized to issue candidate invitations`,
+
+      if (!parse.data.versionId || parse.data.versionId.trim().length === 0) {
+        return reply.status(400).send({
+          error: "VERSION_REQUIRED",
+          message: "An immutable published versionId is required to invite candidates. Publish a version first.",
         });
       }
+
+      if (versioningService) {
+        const ver = versioningService.getVersionById(parse.data.versionId, parse.data.organizationId);
+        if (!ver || ver.templateId !== parse.data.templateId) {
+          return reply.status(400).send({
+            error: "INVALID_VERSION",
+            message: `Published version '${parse.data.versionId}' was not found for template '${parse.data.templateId}'.`,
+          });
+        }
+      }
+
       const memberId = auth.memberId;
 
       const invitation = invitationService.createInvitation(parse.data, memberId);

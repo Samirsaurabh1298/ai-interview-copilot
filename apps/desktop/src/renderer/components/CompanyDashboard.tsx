@@ -1174,9 +1174,29 @@ describe("useDebouncedFetch verification suite", () => {
     try {
       setIsSubmitting(true);
       setError(null);
+      const versionsRes = await ApiClient.getTemplateVersions(
+        selectedTemplate.id,
+        selectedOrg.id,
+        activeJwtToken || undefined
+      );
+      let versionId = versionsRes.versions[versionsRes.versions.length - 1]?.id;
+      if (!versionId) {
+        const published = await ApiClient.publishVersion(
+          {
+            organizationId: selectedOrg.id,
+            templateId: selectedTemplate.id,
+            versionType: "major",
+            changelogNotes: "Published snapshot prior to candidate invitation",
+          },
+          activeJwtToken || undefined
+        );
+        versionId = published.id;
+      }
+
       const req: CreateInvitationRequest = {
         organizationId: selectedOrg.id,
         templateId: selectedTemplate.id,
+        versionId,
         candidateName: candidateName.trim(),
         candidateEmail: candidateEmail.trim(),
         expiresInDays: candidateExpiresDays,

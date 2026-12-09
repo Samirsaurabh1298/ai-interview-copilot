@@ -61,6 +61,15 @@ describe("LOOP 10.0.4.2: Deadline Enforcement & Finalization Contract Suite", ()
   });
 
   async function createCandidateSession(candidateEmail = "cand@test.com", candidateName = "Alex Candidate") {
+    const ownerAuth = await getSeededAcmeAuth(app, "lead@acme.corp");
+    const pubVer = await app.inject({
+      method: "POST",
+      url: `/api/v1/templates/${templateId}/versions`,
+      headers: { authorization: `Bearer ${ownerAuth.token}` },
+      payload: { organizationId: orgId, versionType: "patch", changelogNotes: "Lifecycle contract fixture v1" },
+    });
+    const versionId = pubVer.statusCode === 201 ? pubVer.json().id : (await app.inject({ method: "GET", url: `/api/v1/templates/${templateId}/versions?organizationId=${orgId}`, headers: { authorization: `Bearer ${ownerAuth.token}` } })).json().versions[0].id;
+
     const invRes = await app.inject({
       method: "POST",
       url: "/api/v1/invitations",
@@ -68,6 +77,7 @@ describe("LOOP 10.0.4.2: Deadline Enforcement & Finalization Contract Suite", ()
       payload: {
         organizationId: orgId,
         templateId,
+        versionId,
         candidateName,
         candidateEmail,
         expiresInDays: 7,

@@ -165,11 +165,13 @@ export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
   await templateService.loadFromDatabase();
 
   const versioningService = new AssessmentVersioningService();
+  await versioningService.loadFromDatabase();
   const sessionService = new AssessmentSessionService(
     templateService,
     orgService,
     gateway
   );
+  sessionService.setVersioningService(versioningService);
   await sessionService.loadFromDatabase();
 
   const eventsService = new SessionEventsService(sessionService);
@@ -198,6 +200,7 @@ export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
     templateService,
     eventsService
   );
+  submissionService.setVersioningService(versioningService);
   await submissionService.loadFromDatabase();
   const calibrationService = new CalibrationService(
     sessionService,
@@ -216,6 +219,7 @@ export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
     config.JWT_SECRET,
     complianceRepo
   );
+  reportService.setVersioningService(versioningService);
   const webhookService = new WebhookService(orgService);
   const analyticsService = new AICostAnalyticsService(
     ledger,
@@ -241,6 +245,7 @@ export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
     config.JWT_SECRET
   );
   sessionService.setInvitationService(invitationService);
+  invitationService.setVersioningService(versioningService);
   const integrityService = new IntegrityService(eventsService, sessionService);
   const replayService = new SessionReplayService(
     sessionService,
@@ -267,6 +272,7 @@ export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
     orchestrator,
     config
   );
+  defensePromptsService.setVersioningService(versioningService);
   submissionService.setDefensePromptsService(defensePromptsService);
 
   // Server-Authoritative Session Expiry Processor (LOOP 10.0.3)
@@ -472,6 +478,7 @@ export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
     prefix: "/api/v1/invitations",
     invitationService,
     authService,
+    versioningService,
   });
 
   await app.register(sessionsRoutes, {

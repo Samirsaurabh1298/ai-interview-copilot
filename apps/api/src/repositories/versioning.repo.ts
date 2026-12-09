@@ -44,6 +44,12 @@ export class VersioningRepository {
     return rows.map((r) => this.mapVersion(r));
   }
 
+  public async listAll(): Promise<AssessmentVersion[]> {
+    const db = await this.dbProvider();
+    const rows = await db.select().from(assessmentVersions);
+    return rows.map((r) => this.mapVersion(r));
+  }
+
   public async findByTemplateAndNumber(
     templateId: string,
     versionNumber: string

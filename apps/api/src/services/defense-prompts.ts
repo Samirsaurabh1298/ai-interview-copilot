@@ -21,6 +21,7 @@ import {
 } from "./session.js";
 import type { AssessmentTemplateService } from "./template.js";
 import type { SessionEventsService } from "./session-events.js";
+import type { AssessmentVersioningService } from "./versioning.js";
 
 function toStringRecord(input: unknown): Record<string, string> {
   if (!input || typeof input !== "object" || Array.isArray(input)) {
@@ -117,6 +118,7 @@ function detectEdgeCaseFocus(filePath: string, code: string): {
 
 export class DefensePromptsService {
   private cachedPromptsBySession = new Map<string, DefensePrompt[]>();
+  private versioningService?: AssessmentVersioningService;
 
   constructor(
     private readonly sessionService: AssessmentSessionService,
@@ -126,6 +128,10 @@ export class DefensePromptsService {
     private readonly config?: AppConfig,
     private readonly llmTimeoutMs: number = 4000
   ) {}
+
+  public setVersioningService(service: AssessmentVersioningService): void {
+    this.versioningService = service;
+  }
 
   public getCachedPrompts(sessionId: string): DefensePrompt[] | undefined {
     return this.cachedPromptsBySession.get(sessionId);
@@ -143,10 +149,12 @@ export class DefensePromptsService {
       );
     }
 
-    const template = this.templateService.getTemplateById(
-      session.organizationId,
-      session.templateId
-    );
+    const template = this.versioningService
+      ? this.versioningService.getSnapshotForSession(session, this.templateService).snapshot
+      : this.templateService.getTemplateById(
+          session.organizationId,
+          session.templateId
+        );
     const primaryFilePath = this.resolvePrimaryFilePath(
       template,
       session.workspaceSnapshot?.files,
@@ -534,7 +542,7 @@ export class DefensePromptsService {
   }
 
   private resolvePrimaryFilePath(
-    template: ReturnType<AssessmentTemplateService["getTemplateById"]>,
+    template: { tasks?: Array<{ config?: unknown }>; language?: string } | undefined,
     sessionFiles?: Record<string, string>,
     requestFiles?: Record<string, string>
   ): string {
@@ -557,7 +565,7 @@ export class DefensePromptsService {
   }
 
   private resolveStarterFiles(
-    template: ReturnType<AssessmentTemplateService["getTemplateById"]>,
+    template: { tasks?: Array<{ config?: unknown }>; starterCode?: string } | undefined,
     primaryFilePath: string
   ): Record<string, string> {
     const starter: Record<string, string> = {};

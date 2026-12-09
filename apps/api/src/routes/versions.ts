@@ -145,7 +145,10 @@ export const versionsRoutes: FastifyPluginAsync<{
       }
 
       const verification = versioningService.verifyVersionIntegrity(versionId);
-      return reply.status(200).send(verification);
+      return reply.status(200).send({
+        ...verification,
+        ...(version ? { versionId: version.id, templateId: version.templateId } : {}),
+      });
     } catch (err) {
       if (err instanceof TenantAccessDeniedError || err instanceof AuthorizationError) {
         return reply.status(403).send({ error: "FORBIDDEN", message: err.message });

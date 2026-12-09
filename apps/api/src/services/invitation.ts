@@ -12,6 +12,7 @@ import type { AssessmentTemplateService } from "./template.js";
 import type { OrganizationService } from "./organization.js";
 import type { AuthService } from "./auth.js";
 import type { AssessmentSessionService } from "./session.js";
+import type { AssessmentVersioningService } from "./versioning.js";
 import { InvitationRepository } from "../repositories/invitation.repo.js";
 import { ComplianceRepository } from "../repositories/compliance.repo.js";
 import type { EmailDeliveryService } from "./email.js";
@@ -50,6 +51,7 @@ export class CandidateInvitationService {
   private repo: InvitationRepository;
   private complianceRepo: ComplianceRepository;
   private signingSecret: string;
+  private versioningService?: AssessmentVersioningService;
 
   constructor(
     private templateService: AssessmentTemplateService,
@@ -88,6 +90,10 @@ export class CandidateInvitationService {
   public async flush(): Promise<void> {
     if (this.pendingWrites.size === 0) return;
     await Promise.allSettled(Array.from(this.pendingWrites));
+  }
+
+  public setVersioningService(versioningService: AssessmentVersioningService): void {
+    this.versioningService = versioningService;
   }
 
   public getComplianceRepo(): ComplianceRepository {
@@ -233,38 +239,54 @@ export class CandidateInvitationService {
     }
 
     const org = this.orgService.getOrganizationById(invitation.organizationId);
-    const template = this.templateService.getTemplateById(
-      invitation.organizationId,
-      invitation.templateId
-    );
+    let snapshot: ReturnType<AssessmentTemplateService["getTemplateById"]> | ReturnType<AssessmentVersioningService["getSnapshotForSession"]>["snapshot"] | undefined;
+    if (this.versioningService) {
+      try {
+        snapshot = this.versioningService.getSnapshotForSession(
+          {
+            organizationId: invitation.organizationId,
+            templateId: invitation.templateId,
+            versionId: invitation.versionId,
+          },
+          this.templateService
+        ).snapshot;
+      } catch {
+        snapshot = undefined;
+      }
+    } else {
+      snapshot = this.templateService.getTemplateById(
+        invitation.organizationId,
+        invitation.templateId
+      );
+    }
 
-    if (!template || !org) {
+    if (!snapshot || !org) {
       throw new InvitationNotFoundError("Associated assessment challenge or organization not found");
     }
 
-    const tasks = (template.tasks && template.tasks.length > 0 ? template.tasks : []).map(scrubTaskForCandidate);
+    const tasks = (snapshot.tasks && snapshot.tasks.length > 0 ? snapshot.tasks : []).map(scrubTaskForCandidate);
     const disclosedAiMode: TaskAIPolicyMode =
-      (template.tasks?.find((t) => t.aiPolicy?.mode)?.aiPolicy?.mode as TaskAIPolicyMode | undefined) ??
+      (snapshot.tasks?.find((t) => t.aiPolicy?.mode)?.aiPolicy?.mode as TaskAIPolicyMode | undefined) ??
       "full_copilot";
     const policyVersionId = invitation.versionId
-      ? `${template.id}:${invitation.versionId}`
-      : `${template.id}:v1`;
+      ? `${invitation.templateId}:${invitation.versionId}`
+      : `${invitation.templateId}:v1`;
     const employerHumanReviewNotice = `All technical assessment submissions and AI interaction transcripts conducted for ${org.name} undergo mandatory human reviewer evaluation before any hiring decision is made (EU AI Act Article 50).`;
-    const baseDuration = template.attemptDurationMinutes ?? template.durationMinutes ?? 90;
+    const baseDuration = snapshot.attemptDurationMinutes ?? snapshot.durationMinutes ?? 90;
     const multiplier = invitation.accommodationMultiplier ?? 1;
     const effectiveAttemptDurationMinutes = Math.round(baseDuration * multiplier);
 
     return {
       invitation,
-      templateTitle: template.title,
-      templateDescription: template.description,
-      targetRole: template.targetRole,
-      difficulty: template.difficulty,
-      durationMinutes: Math.round(template.durationMinutes * multiplier),
+      templateTitle: snapshot.title,
+      templateDescription: snapshot.description,
+      targetRole: snapshot.targetRole,
+      difficulty: snapshot.difficulty,
+      durationMinutes: Math.round(snapshot.durationMinutes * multiplier),
       attemptDurationMinutes: effectiveAttemptDurationMinutes,
-      submissionDeadlineDays: template.submissionDeadlineDays ?? 7,
+      submissionDeadlineDays: snapshot.submissionDeadlineDays ?? 7,
       tasks,
-      toolPolicy: template.toolPolicy,
+      toolPolicy: snapshot.toolPolicy,
       organizationName: org.name,
       disclosedAiMode,
       policyVersionId,
@@ -292,10 +314,26 @@ export class CandidateInvitationService {
       }
     }
 
-    const template = this.templateService.getTemplateById(
-      invitation.organizationId,
-      invitation.templateId
-    );
+    let template: ReturnType<AssessmentTemplateService["getTemplateById"]> | ReturnType<AssessmentVersioningService["getSnapshotForSession"]>["snapshot"] | undefined;
+    if (this.versioningService) {
+      try {
+        template = this.versioningService.getSnapshotForSession(
+          {
+            organizationId: invitation.organizationId,
+            templateId: invitation.templateId,
+            versionId: invitation.versionId,
+          },
+          this.templateService
+        ).snapshot;
+      } catch {
+        template = undefined;
+      }
+    } else {
+      template = this.templateService.getTemplateById(
+        invitation.organizationId,
+        invitation.templateId
+      );
+    }
 
     if (!template) {
       throw new InvitationNotFoundError("Assessment challenge template not found");
@@ -312,8 +350,8 @@ export class CandidateInvitationService {
       (template.tasks?.find((t) => t.aiPolicy?.mode)?.aiPolicy?.mode as TaskAIPolicyMode | undefined) ??
       "full_copilot";
     const policyVersionId = invitation.versionId
-      ? `${template.id}:${invitation.versionId}`
-      : `${template.id}:v1`;
+      ? `${invitation.templateId}:${invitation.versionId}`
+      : `${invitation.templateId}:v1`;
     const employerHumanReviewNotice = `All technical assessment submissions and AI interaction transcripts conducted for ${org?.name ?? "Employer"} undergo mandatory human reviewer evaluation before any hiring decision is made (EU AI Act Article 50).`;
 
     // Provision candidate session & cryptographic AI disclosure receipt if not already created
@@ -425,7 +463,7 @@ export class CandidateInvitationService {
       invitation,
       sessionId,
       candidateToken: candidateToken.token,
-      templateId: template.id,
+      templateId: invitation.templateId,
       starterCode: template.starterCode,
       verificationTestCode: template.verificationTestCode,
       toolPolicy: template.toolPolicy,

@@ -173,6 +173,24 @@ describe("Adversarial Multi-Tenant Security & IDOR Attack Suite", () => {
     expect(betaTplRes.statusCode).toBe(201);
     betaTemplateId = betaTplRes.json().id;
 
+    const betaVerRes = await app.inject({
+      method: "POST",
+      url: `/api/v1/templates/${betaTemplateId}/versions`,
+      headers: { authorization: `Bearer ${tokenBetaAdmin}` },
+      payload: { organizationId: orgBetaId, versionType: "major", changelogNotes: "Beta v1" },
+    });
+    expect(betaVerRes.statusCode).toBe(201);
+    const betaVersionId = betaVerRes.json().id as string;
+
+    const alphaVerRes = await app.inject({
+      method: "POST",
+      url: `/api/v1/templates/${alphaTemplateId}/versions`,
+      headers: { authorization: `Bearer ${tokenAlphaAdmin}` },
+      payload: { organizationId: orgAlphaId, versionType: "major", changelogNotes: "Alpha v1" },
+    });
+    expect(alphaVerRes.statusCode).toBe(201);
+    const alphaVersionId = alphaVerRes.json().id as string;
+
     // 5. Create Beta Invitation
     const betaInviteRes = await app.inject({
       method: "POST",
@@ -181,6 +199,7 @@ describe("Adversarial Multi-Tenant Security & IDOR Attack Suite", () => {
       payload: {
         organizationId: orgBetaId,
         templateId: betaTemplateId,
+        versionId: betaVersionId,
         candidateName: "Beta Candidate",
         candidateEmail: "candidate@beta-applicant.org",
         expiresInDays: 7,
@@ -209,6 +228,7 @@ describe("Adversarial Multi-Tenant Security & IDOR Attack Suite", () => {
       payload: {
         organizationId: orgAlphaId,
         templateId: alphaTemplateId,
+        versionId: alphaVersionId,
         candidateName: "Alpha Candidate",
         candidateEmail: "candidate@alpha-applicant.org",
         expiresInDays: 7,

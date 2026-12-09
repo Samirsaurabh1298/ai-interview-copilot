@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { ToolPolicySchema } from "./assessment.js";
 import { AssessmentTaskSchema } from "./task.js";
+import { ProgrammingLanguageSchema } from "./validation.js";
 
 export const ChallengeDifficultySchema = z.enum(["junior", "mid", "senior", "staff"]);
 export type ChallengeDifficulty = z.infer<typeof ChallengeDifficultySchema>;
@@ -24,7 +25,7 @@ export const AssessmentTemplateSchema = z.object({
   description: z.string().min(10),
   targetRole: z.string().min(2).max(80),
   difficulty: ChallengeDifficultySchema.default("mid"),
-  language: z.enum(["typescript", "javascript", "python", "go"]).default("typescript"),
+  language: ProgrammingLanguageSchema.default("typescript"),
   durationMinutes: z.number().int().min(15).max(240).default(60),
   attemptDurationMinutes: z.number().int().min(15).max(360).default(90),
   submissionDeadlineDays: z.number().int().min(1).max(30).default(7),
@@ -73,7 +74,7 @@ export const CreateTemplateRequestSchema = z.object({
   description: z.string().min(10),
   targetRole: z.string().min(2).max(80),
   difficulty: ChallengeDifficultySchema.optional().default("mid"),
-  language: z.enum(["typescript", "javascript", "python", "go"]).optional().default("typescript"),
+  language: ProgrammingLanguageSchema.optional().default("typescript"),
   durationMinutes: z.number().int().min(15).max(240).optional().default(60),
   attemptDurationMinutes: z.number().int().min(15).max(360).optional().default(90),
   submissionDeadlineDays: z.number().int().min(1).max(30).optional().default(7),
@@ -94,7 +95,7 @@ export const UpdateTemplateRequestSchema = z.object({
   description: z.string().min(10).optional(),
   targetRole: z.string().min(2).max(80).optional(),
   difficulty: ChallengeDifficultySchema.optional(),
-  language: z.enum(["typescript", "javascript", "python", "go"]).optional(),
+  language: ProgrammingLanguageSchema.optional(),
   durationMinutes: z.number().int().min(15).max(240).optional(),
   attemptDurationMinutes: z.number().int().min(15).max(360).optional(),
   submissionDeadlineDays: z.number().int().min(1).max(30).optional(),

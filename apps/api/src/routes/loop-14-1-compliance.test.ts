@@ -26,6 +26,7 @@ describe("LOOP 14.0.1: Regulatory Compliance, Accommodations, Retention & Overri
   let interviewerToken: string;
   let orgBToken: string;
   let templateId: string;
+  let versionId: string;
 
   beforeAll(async () => {
     const config = loadConfig();
@@ -148,6 +149,19 @@ describe("LOOP 14.0.1: Regulatory Compliance, Accommodations, Retention & Overri
     });
     expect(tmplRes.statusCode).toBe(201);
     templateId = tmplRes.json().id;
+
+    const verRes = await app.inject({
+      method: "POST",
+      url: `/api/v1/templates/${templateId}/versions`,
+      headers: { authorization: `Bearer ${ownerToken}` },
+      payload: {
+        organizationId: orgAId,
+        versionType: "major",
+        changelogNotes: "Compliance test published v1",
+      },
+    });
+    expect(verRes.statusCode).toBe(201);
+    versionId = verRes.json().id as string;
   });
 
   afterAll(async () => {
@@ -162,6 +176,7 @@ describe("LOOP 14.0.1: Regulatory Compliance, Accommodations, Retention & Overri
       payload: {
         organizationId: orgAId,
         templateId,
+        versionId,
         candidateEmail: "cand.receipt@example.com",
         candidateName: "Receipt Candidate",
       },
@@ -262,6 +277,7 @@ describe("LOOP 14.0.1: Regulatory Compliance, Accommodations, Retention & Overri
       payload: {
         organizationId: orgAId,
         templateId,
+        versionId,
         candidateEmail: "cand.accomm@example.com",
         candidateName: "Accommodated Candidate",
         accommodationMultiplier: 1.5,
@@ -494,6 +510,7 @@ describe("LOOP 14.0.1: Regulatory Compliance, Accommodations, Retention & Overri
         payload: {
           organizationId: orgAId,
           templateId,
+          versionId,
           candidateEmail: email,
           candidateName: withAiQuery ? "AI User" : "Zero AI User",
         },
@@ -646,6 +663,7 @@ describe("LOOP 14.0.1: Regulatory Compliance, Accommodations, Retention & Overri
       payload: {
         organizationId: orgAId,
         templateId,
+        versionId,
         candidateEmail: "gdpr.erase.me@example.com",
         candidateName: "Erase Me Please",
         accommodationMultiplier: 1.5,

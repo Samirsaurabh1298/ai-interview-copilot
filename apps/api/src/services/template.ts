@@ -25,6 +25,15 @@ export class TemplateConflictError extends Error {
   }
 }
 
+export class TemplateImmutableError extends Error {
+  constructor(
+    message = "Assessment template is published and immutable. Create a new version instead."
+  ) {
+    super(message);
+    this.name = "TemplateImmutableError";
+  }
+}
+
 const DEFAULT_FRONTEND_STARTER = `export const PRIORITY_WEIGHTS: Record<string, number> = {
   low: 1,
   medium: 2,
@@ -486,6 +495,30 @@ export class AssessmentTemplateService {
     const tmpl = this.getTemplateById(orgId, templateId);
     if (!tmpl) {
       throw new TemplateNotFoundError(`Template '${templateId}' not found in organization '${orgId}'`);
+    }
+
+    // Published templates are locked against snapshot mutation.
+    // Only archiving (status: "archived") is permitted in place; all other edits require publishing a new version.
+    if (tmpl.status === "published") {
+      const hasSnapshotFields =
+        req.title !== undefined ||
+        req.description !== undefined ||
+        req.targetRole !== undefined ||
+        req.difficulty !== undefined ||
+        req.language !== undefined ||
+        req.durationMinutes !== undefined ||
+        req.attemptDurationMinutes !== undefined ||
+        req.submissionDeadlineDays !== undefined ||
+        req.tasks !== undefined ||
+        req.defaultAiBudgetUsd !== undefined ||
+        req.starterCode !== undefined ||
+        req.solutionCode !== undefined ||
+        req.verificationTestCode !== undefined ||
+        req.toolPolicy !== undefined ||
+        req.rubricDimensionWeights !== undefined;
+      if (hasSnapshotFields || (req.status !== undefined && req.status !== "archived" && req.status !== "published")) {
+        throw new TemplateImmutableError("Create a new version instead.");
+      }
     }
 
     if (req.title !== undefined) tmpl.title = req.title.trim();
