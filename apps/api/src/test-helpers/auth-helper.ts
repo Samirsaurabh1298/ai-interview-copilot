@@ -1,0 +1,126 @@
+import type { FastifyInstance } from "fastify";
+import type {
+  MembershipRole,
+  Organization,
+  OrganizationMember,
+} from "@ai-copilot/contracts";
+import type { OrganizationService } from "../services/organization.js";
+
+export function getProvisioningHeaders(app: FastifyInstance): Record<string, string> {
+  const secret = (app as unknown as { provisioningSecret?: string }).provisioningSecret;
+  if (!secret) {
+    throw new Error("Test provisioningSecret is not attached to Fastify instance");
+  }
+  return { "x-provisioning-secret": secret };
+}
+
+export async function getSeededAcmeAuth(
+  app: FastifyInstance,
+  email = "lead@acme.corp"
+): Promise<{ orgId: string; organization: Organization; token: string }> {
+  const orgService = (app as unknown as { orgService: OrganizationService }).orgService;
+  const orgs = orgService.listOrganizations();
+  const org = orgs[0];
+  if (!org) {
+    throw new Error("No seeded organization found");
+  }
+
+  const res = await app.inject({
+    method: "POST",
+    url: "/api/v1/auth/token",
+    payload: { organizationId: org.id, email },
+  });
+
+  if (res.statusCode !== 200) {
+    throw new Error(`Failed to login seeded member ${email}: ${res.statusCode} ${res.body}`);
+  }
+
+  const { token } = JSON.parse(res.body) as { token: string };
+  return { orgId: org.id, organization: org, token };
+}
+
+export async function createAuthedTestOrg(
+  app: FastifyInstance,
+  input?: {
+    name?: string;
+    slug?: string;
+    ownerEmail?: string;
+    ownerName?: string;
+    plan?: "pilot" | "standard" | "enterprise";
+  }
+): Promise<{
+  organization: Organization;
+  ownerMember: OrganizationMember;
+  token: string;
+}> {
+  const unique = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const res = await app.inject({
+    method: "POST",
+    url: "/api/v1/organizations",
+    headers: getProvisioningHeaders(app),
+    payload: {
+      name: input?.name ?? `Test Org ${unique}`,
+      slug: input?.slug ?? `test-org-${unique}`,
+      ownerEmail: input?.ownerEmail ?? `owner_${unique}@test.corp`,
+      ownerName: input?.ownerName ?? "Test Owner",
+      plan: input?.plan ?? "enterprise",
+    },
+  });
+
+  if (res.statusCode !== 201) {
+    throw new Error(`Failed to create authed test org: ${res.statusCode} ${res.body}`);
+  }
+
+  const { organization, ownerMember } = JSON.parse(res.body) as {
+    organization: Organization;
+    ownerMember: OrganizationMember;
+  };
+
+  const authRes = await app.inject({
+    method: "POST",
+    url: "/api/v1/auth/token",
+    payload: {
+      organizationId: organization.id,
+      email: ownerMember.email,
+    },
+  });
+
+  if (authRes.statusCode !== 200) {
+    throw new Error(`Failed to exchange owner token: ${authRes.statusCode} ${authRes.body}`);
+  }
+
+  const { token } = JSON.parse(authRes.body) as { token: string };
+  return { organization, ownerMember, token };
+}
+
+export async function createAuthedMember(
+  app: FastifyInstance,
+  orgId: string,
+  ownerToken: string,
+  input: { name: string; email: string; role: MembershipRole }
+): Promise<{ member: OrganizationMember; token: string }> {
+  const addRes = await app.inject({
+    method: "POST",
+    url: `/api/v1/organizations/${orgId}/members`,
+    headers: { authorization: `Bearer ${ownerToken}` },
+    payload: input,
+  });
+
+  if (addRes.statusCode !== 201) {
+    throw new Error(`Failed to add member ${input.email}: ${addRes.statusCode} ${addRes.body}`);
+  }
+
+  const member = JSON.parse(addRes.body) as OrganizationMember;
+  const authRes = await app.inject({
+    method: "POST",
+    url: "/api/v1/auth/token",
+    payload: { organizationId: orgId, email: input.email },
+  });
+
+  if (authRes.statusCode !== 200) {
+    throw new Error(`Failed to exchange member token: ${authRes.statusCode} ${authRes.body}`);
+  }
+
+  const { token } = JSON.parse(authRes.body) as { token: string };
+  return { member, token };
+}

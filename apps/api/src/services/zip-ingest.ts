@@ -26,9 +26,9 @@ export interface ZipIngestOptions {
 }
 
 const DEFAULT_OPTIONS: Required<ZipIngestOptions> = {
-  maxFiles: 100,
-  maxTotalBytes: 10 * 1024 * 1024, // 10MB
-  maxSingleFileBytes: 1024 * 1024, // 1MB
+  maxFiles: 50,
+  maxTotalBytes: 512 * 1024, // 512 KB — aligned with code-runner MAX_WORKSPACE_BYTES
+  maxSingleFileBytes: 256 * 1024, // 256 KB
   maxCompressionRatio: 50, // 50:1 ratio limit
   allowedExtensions: new Set([
     ".ts",
@@ -238,14 +238,7 @@ export class ZipIngestService {
         continue;
       }
 
-      // Compression ratio & Bomb Protection
-      if (entry.uncompressedSize > this.options.maxSingleFileBytes) {
-        throw new ZipIngestError(
-          "ZIP_EXCESSIVE_FILE_SIZE",
-          `File '${normalizedPath}' uncompressed size (${entry.uncompressedSize} bytes) exceeds limit (${this.options.maxSingleFileBytes} bytes)`
-        );
-      }
-
+      // Compression ratio & Bomb Protection (check ratio first before raw size threshold)
       if (entry.compressedSize > 0) {
         const ratio = entry.uncompressedSize / entry.compressedSize;
         if (ratio > this.options.maxCompressionRatio) {
@@ -254,6 +247,13 @@ export class ZipIngestService {
             `File '${normalizedPath}' has a suspicious compression ratio (${ratio.toFixed(1)}:1), exceeding safety threshold (${this.options.maxCompressionRatio}:1)`
           );
         }
+      }
+
+      if (entry.uncompressedSize > this.options.maxSingleFileBytes) {
+        throw new ZipIngestError(
+          "ZIP_EXCESSIVE_FILE_SIZE",
+          `File '${normalizedPath}' uncompressed size (${entry.uncompressedSize} bytes) exceeds limit (${this.options.maxSingleFileBytes} bytes)`
+        );
       }
 
       if (cumulativeDecompressedBytes + entry.uncompressedSize > this.options.maxTotalBytes) {

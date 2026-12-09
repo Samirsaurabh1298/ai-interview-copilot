@@ -1,11 +1,8 @@
 import type { FastifyPluginAsync } from "fastify";
+import type { AuthUserContext } from "@ai-copilot/contracts";
 import type { ReportService } from "../services/report.js";
 import type { AuthService } from "../services/auth.js";
-import {
-  TenantAccessDeniedError,
-  AuthorizationError,
-  isTenantOrAuthForbiddenError,
-} from "../services/auth.js";
+import { isTenantOrAuthForbiddenError } from "../services/auth.js";
 import type { AssessmentSessionService } from "../services/session.js";
 
 export const reportsRoutes: FastifyPluginAsync<{
@@ -15,35 +12,45 @@ export const reportsRoutes: FastifyPluginAsync<{
 }> = async (fastify, opts) => {
   const { reportService, authService, sessionService } = opts;
 
+  function authorizeReportAccess(auth: AuthUserContext | undefined, sessionId: string) {
+    if (!auth) {
+      throw new Error("UNAUTHORIZED");
+    }
+    if (auth.role === "candidate") {
+      throw new Error("CANDIDATE_FORBIDDEN");
+    }
+    if (sessionService) {
+      const session = sessionService.getSession(sessionId);
+      if (authService) {
+        authService.assertTenantAccess(auth, session.organizationId);
+      }
+    }
+  }
+
   // 1. Get Typed Hiring Decision Report (JSON format for ATS/HRIS integration)
   fastify.get("/:sessionId/report", async (request, reply) => {
     const { sessionId } = request.params as { sessionId: string };
+    const auth = (request as { auth?: AuthUserContext }).auth;
 
-    if (authService && request.headers.authorization) {
-      try {
-        const auth = authService.parseAuthHeader(request.headers.authorization);
-        if (sessionService) {
-          const session = sessionService.getSession(sessionId);
-          if (auth.role === "candidate") {
-            if (auth.sessionId !== sessionId) {
-              return reply.status(403).send({ error: "FORBIDDEN", message: "Candidate cannot access reports of another session" });
-            }
-          } else {
-            authService.assertTenantAccess(auth, session.organizationId);
-          }
-        }
-      } catch (err: unknown) {
-        if (err instanceof Error && (err.name === "SessionNotFoundError" || err.message.includes("not found"))) {
-          return reply.status(404).send({ error: "NOT_FOUND", message: err.message });
-        }
-        if (isTenantOrAuthForbiddenError(err)) {
-          return reply.status(403).send({ error: "FORBIDDEN", message: err instanceof Error ? err.message : "Forbidden" });
-        }
-        return reply.status(401).send({
-          error: "UNAUTHORIZED",
-          message: err instanceof Error ? err.message : "Authentication failed",
-        });
+    try {
+      authorizeReportAccess(auth, sessionId);
+    } catch (err: unknown) {
+      if (err instanceof Error && err.message === "UNAUTHORIZED") {
+        return reply.status(401).send({ error: "UNAUTHORIZED", message: "Authentication required" });
       }
+      if (err instanceof Error && err.message === "CANDIDATE_FORBIDDEN") {
+        return reply.status(403).send({ error: "FORBIDDEN", message: "Candidate cannot access reports of another session" });
+      }
+      if (err instanceof Error && (err.name === "SessionNotFoundError" || err.message.includes("not found"))) {
+        return reply.status(404).send({ error: "NOT_FOUND", message: err.message });
+      }
+      if (isTenantOrAuthForbiddenError(err)) {
+        return reply.status(403).send({ error: "FORBIDDEN", message: err instanceof Error ? err.message : "Forbidden" });
+      }
+      return reply.status(401).send({
+        error: "UNAUTHORIZED",
+        message: err instanceof Error ? err.message : "Authentication failed",
+      });
     }
 
     try {
@@ -71,33 +78,26 @@ export const reportsRoutes: FastifyPluginAsync<{
       });
     }
 
-    // Support query token (dev/test only) or header authorization
-    const tokenHeader = request.headers.authorization || (query.token ? `Bearer ${query.token}` : undefined);
-    if (authService && tokenHeader) {
-      try {
-        const auth = authService.parseAuthHeader(tokenHeader);
-        if (sessionService) {
-          const session = sessionService.getSession(sessionId);
-          if (auth.role === "candidate") {
-            if (auth.sessionId !== sessionId) {
-              return reply.status(403).send({ error: "FORBIDDEN", message: "Candidate cannot export reports of another session" });
-            }
-          } else {
-            authService.assertTenantAccess(auth, session.organizationId);
-          }
-        }
-      } catch (err: unknown) {
-        if (err instanceof Error && (err.name === "SessionNotFoundError" || err.message.includes("not found"))) {
-          return reply.status(404).send({ error: "NOT_FOUND", message: err.message });
-        }
-        if (isTenantOrAuthForbiddenError(err)) {
-          return reply.status(403).send({ error: "FORBIDDEN", message: err instanceof Error ? err.message : "Forbidden" });
-        }
-        return reply.status(401).send({
-          error: "UNAUTHORIZED",
-          message: err instanceof Error ? err.message : "Authentication failed",
-        });
+    const auth = (request as { auth?: AuthUserContext }).auth;
+    try {
+      authorizeReportAccess(auth, sessionId);
+    } catch (err: unknown) {
+      if (err instanceof Error && err.message === "UNAUTHORIZED") {
+        return reply.status(401).send({ error: "UNAUTHORIZED", message: "Authentication required" });
       }
+      if (err instanceof Error && err.message === "CANDIDATE_FORBIDDEN") {
+        return reply.status(403).send({ error: "FORBIDDEN", message: "Candidate cannot export reports of another session" });
+      }
+      if (err instanceof Error && (err.name === "SessionNotFoundError" || err.message.includes("not found"))) {
+        return reply.status(404).send({ error: "NOT_FOUND", message: err.message });
+      }
+      if (isTenantOrAuthForbiddenError(err)) {
+        return reply.status(403).send({ error: "FORBIDDEN", message: err instanceof Error ? err.message : "Forbidden" });
+      }
+      return reply.status(401).send({
+        error: "UNAUTHORIZED",
+        message: err instanceof Error ? err.message : "Authentication failed",
+      });
     }
 
     try {

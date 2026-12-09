@@ -1,4 +1,5 @@
 import type { FastifyPluginAsync } from "fastify";
+import type { AuthUserContext } from "@ai-copilot/contracts";
 import type { AICostAnalyticsService } from "../services/analytics.js";
 import type { AuthService } from "../services/auth.js";
 import { isTenantOrAuthForbiddenError } from "../services/auth.js";
@@ -9,39 +10,30 @@ export const analyticsRoutes: FastifyPluginAsync<{
 }> = async (fastify, opts) => {
   const { analyticsService, authService } = opts;
 
+  function resolveAuthorizedOrgId(
+    request: { auth?: AuthUserContext; query?: unknown }
+  ): string | null {
+    const auth = request.auth;
+    if (!auth) return null;
+    const query = request.query as { organizationId?: string } | undefined;
+    const orgId = query?.organizationId || auth.organizationId;
+    if (authService) {
+      authService.assertCompanyMember(auth);
+      authService.assertTenantAccess(auth, orgId);
+    }
+    return orgId;
+  }
+
   // 1. Get Comprehensive AI Cost Analytics & Forecast
   fastify.get("/ai-costs", async (request, reply) => {
     const query = request.query as { organizationId?: string; period?: "7d" | "30d" | "all" };
-    let orgId = query?.organizationId;
     const period = query?.period ?? "30d";
 
-    if (authService && request.headers.authorization) {
-      try {
-        const auth = authService.parseAuthHeader(request.headers.authorization);
-        if (orgId) {
-          authService.assertTenantAccess(auth, orgId);
-        } else {
-          orgId = auth.organizationId;
-        }
-      } catch (err: unknown) {
-        if (isTenantOrAuthForbiddenError(err)) {
-          return reply.status(403).send({
-            error: "FORBIDDEN",
-            message: err instanceof Error ? err.message : "Forbidden",
-          });
-        }
-        return reply.status(401).send({ error: "UNAUTHORIZED", message: "Authentication failed" });
-      }
-    }
-
-    if (!orgId) {
-      return reply.status(400).send({
-        error: "MISSING_ORGANIZATION_ID",
-        message: "Query parameter 'organizationId' or Authorization header is required",
-      });
-    }
-
     try {
+      const orgId = resolveAuthorizedOrgId(request as { auth?: AuthUserContext; query?: unknown });
+      if (!orgId) {
+        return reply.status(401).send({ error: "UNAUTHORIZED", message: "Authentication required" });
+      }
       const analytics = analyticsService.getCostAnalytics(orgId, period);
       return reply.status(200).send(analytics);
     } catch (err: unknown) {
@@ -58,36 +50,11 @@ export const analyticsRoutes: FastifyPluginAsync<{
 
   // 2. Get Burn Rate & Spend Runway Projections
   fastify.get("/burn-rate", async (request, reply) => {
-    const query = request.query as { organizationId?: string };
-    let orgId = query?.organizationId;
-
-    if (authService && request.headers.authorization) {
-      try {
-        const auth = authService.parseAuthHeader(request.headers.authorization);
-        if (orgId) {
-          authService.assertTenantAccess(auth, orgId);
-        } else {
-          orgId = auth.organizationId;
-        }
-      } catch (err: unknown) {
-        if (isTenantOrAuthForbiddenError(err)) {
-          return reply.status(403).send({
-            error: "FORBIDDEN",
-            message: err instanceof Error ? err.message : "Forbidden",
-          });
-        }
-        return reply.status(401).send({ error: "UNAUTHORIZED", message: "Authentication failed" });
-      }
-    }
-
-    if (!orgId) {
-      return reply.status(400).send({
-        error: "MISSING_ORGANIZATION_ID",
-        message: "Query parameter 'organizationId' or Authorization header is required",
-      });
-    }
-
     try {
+      const orgId = resolveAuthorizedOrgId(request as { auth?: AuthUserContext; query?: unknown });
+      if (!orgId) {
+        return reply.status(401).send({ error: "UNAUTHORIZED", message: "Authentication required" });
+      }
       const analytics = analyticsService.getCostAnalytics(orgId, "30d");
       return reply.status(200).send({
         organizationId: orgId,
@@ -112,36 +79,11 @@ export const analyticsRoutes: FastifyPluginAsync<{
 
   // 3. Get Cost & Token Anomalies
   fastify.get("/anomalies", async (request, reply) => {
-    const query = request.query as { organizationId?: string };
-    let orgId = query?.organizationId;
-
-    if (authService && request.headers.authorization) {
-      try {
-        const auth = authService.parseAuthHeader(request.headers.authorization);
-        if (orgId) {
-          authService.assertTenantAccess(auth, orgId);
-        } else {
-          orgId = auth.organizationId;
-        }
-      } catch (err: unknown) {
-        if (isTenantOrAuthForbiddenError(err)) {
-          return reply.status(403).send({
-            error: "FORBIDDEN",
-            message: err instanceof Error ? err.message : "Forbidden",
-          });
-        }
-        return reply.status(401).send({ error: "UNAUTHORIZED", message: "Authentication failed" });
-      }
-    }
-
-    if (!orgId) {
-      return reply.status(400).send({
-        error: "MISSING_ORGANIZATION_ID",
-        message: "Query parameter 'organizationId' or Authorization header is required",
-      });
-    }
-
     try {
+      const orgId = resolveAuthorizedOrgId(request as { auth?: AuthUserContext; query?: unknown });
+      if (!orgId) {
+        return reply.status(401).send({ error: "UNAUTHORIZED", message: "Authentication required" });
+      }
       const analytics = analyticsService.getCostAnalytics(orgId, "all");
       return reply.status(200).send({
         organizationId: orgId,

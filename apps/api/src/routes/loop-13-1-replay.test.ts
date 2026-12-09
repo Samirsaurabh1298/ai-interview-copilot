@@ -3,6 +3,7 @@ import type { FastifyInstance } from "fastify";
 import { SessionReplayTimelineSchema } from "@ai-copilot/contracts";
 import { buildApp } from "../app.js";
 import { loadConfig } from "../config.js";
+import { getProvisioningHeaders } from "../test-helpers/auth-helper.js";
 
 describe("LOOP 13.0.1: Synchronized 90-Second Session Replay API", () => {
   let app: FastifyInstance;
@@ -23,6 +24,7 @@ describe("LOOP 13.0.1: Synchronized 90-Second Session Replay API", () => {
     const orgARes = await app.inject({
       method: "POST",
       url: "/api/v1/organizations",
+      headers: getProvisioningHeaders(app),
       payload: {
         name: "Replay Review Labs",
         slug: "replay-review-a-" + Date.now(),
@@ -44,6 +46,7 @@ describe("LOOP 13.0.1: Synchronized 90-Second Session Replay API", () => {
     const orgBRes = await app.inject({
       method: "POST",
       url: "/api/v1/organizations",
+      headers: getProvisioningHeaders(app),
       payload: {
         name: "Cross Tenant Org B",
         slug: "replay-review-b-" + Date.now(),

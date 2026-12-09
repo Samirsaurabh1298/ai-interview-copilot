@@ -2,45 +2,73 @@ import type { FastifyPluginAsync } from "fastify";
 import {
   CandidateSubmissionSchema,
   type CandidateSubmission,
-  type ToolPolicy,
 } from "@ai-copilot/contracts";
 import { AssessmentEvaluator } from "@ai-copilot/scoring-engine";
 import type { AIUsageGatewayService } from "../services/gateway.js";
 import type { UsageLedgerService } from "../services/ledger.js";
+import type { AssessmentSessionService } from "../services/session.js";
+import {
+  isTenantOrAuthForbiddenError,
+  type AuthService,
+} from "../services/auth.js";
 
 export const assessmentRoutes: FastifyPluginAsync<{
   gateway: AIUsageGatewayService;
   ledger: UsageLedgerService;
+  sessionService?: AssessmentSessionService;
+  authService?: AuthService;
 }> = async (fastify, opts) => {
-  const { gateway, ledger } = opts;
+  const { gateway, ledger, sessionService, authService } = opts;
   const evaluator = new AssessmentEvaluator();
+
+  function enforceSessionScope(request: { auth?: unknown }, targetSessionId?: string) {
+    const auth = request.auth as ReturnType<AuthService["parseAuthHeader"]> | undefined;
+    if (!authService || !auth) return;
+    if (!targetSessionId) {
+      authService.assertCompanyMember(auth);
+      return;
+    }
+    authService.assertSessionAccess(auth, targetSessionId);
+    if (sessionService) {
+      try {
+        const session = sessionService.getSession(targetSessionId);
+        authService.assertTenantAccess(auth, session.organizationId);
+      } catch {
+        // Standalone gateway session in test mode: candidate already scoped to sessionId
+      }
+    }
+  }
 
   fastify.get("/policy", async (request, reply) => {
     const query = request.query as { sessionId?: string } | undefined;
+    try {
+      enforceSessionScope(request as { auth?: unknown }, query?.sessionId);
+    } catch (err: unknown) {
+      if (isTenantOrAuthForbiddenError(err)) {
+        return reply.status(403).send({
+          error: "FORBIDDEN",
+          message: err instanceof Error ? err.message : "Forbidden",
+        });
+      }
+      throw err;
+    }
     const policy = gateway.getPolicy(query?.sessionId);
     return reply.status(200).send(policy);
   });
 
-  fastify.post("/session", async (request, reply) => {
-    const body = request.body as {
-      sessionId: string;
-      policy?: Partial<ToolPolicy>;
-      createdAt?: string;
-    };
-    if (!body?.sessionId) {
-      return reply.status(400).send({ error: "sessionId is required" });
-    }
-    const createdDate = body.createdAt ? new Date(body.createdAt) : undefined;
-    gateway.initializeSession(body.sessionId, body.policy, createdDate);
-    return reply.status(201).send({
-      sessionId: body.sessionId,
-      policy: gateway.getPolicy(body.sessionId),
-      budget: gateway.getBudgetStatus(body.sessionId),
-    });
-  });
-
   fastify.get("/budget/:sessionId", async (request, reply) => {
     const params = request.params as { sessionId: string };
+    try {
+      enforceSessionScope(request as { auth?: unknown }, params.sessionId);
+    } catch (err: unknown) {
+      if (isTenantOrAuthForbiddenError(err)) {
+        return reply.status(403).send({
+          error: "FORBIDDEN",
+          message: err instanceof Error ? err.message : "Forbidden",
+        });
+      }
+      throw err;
+    }
     const budget = gateway.getBudgetStatus(params.sessionId);
     return reply.status(200).send(budget);
   });
@@ -56,6 +84,18 @@ export const assessmentRoutes: FastifyPluginAsync<{
     }
 
     const submission: CandidateSubmission = parseResult.data;
+    try {
+      enforceSessionScope(request as { auth?: unknown }, submission.sessionId);
+    } catch (err: unknown) {
+      if (isTenantOrAuthForbiddenError(err)) {
+        return reply.status(403).send({
+          error: "FORBIDDEN",
+          message: err instanceof Error ? err.message : "Forbidden",
+        });
+      }
+      throw err;
+    }
+
     const sessionBudget = gateway.getBudgetStatus(submission.sessionId);
     const ledgerSummary = ledger.getAccountUsageSummary();
 

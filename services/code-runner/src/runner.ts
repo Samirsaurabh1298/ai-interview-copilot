@@ -1,12 +1,13 @@
 import crypto from "node:crypto";
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import type {
-  CodeValidationRequest,
-  CodeValidationResponse,
-  SingleTestResult,
+import {
+  LANGUAGE_RUNTIME_PROFILES,
+  type CodeValidationRequest,
+  type CodeValidationResponse,
+  type SingleTestResult,
 } from "@ai-copilot/contracts";
 import {
   materializeWorkspaceFiles,
@@ -15,33 +16,34 @@ import {
   WorkspaceValidationError,
 } from "./workspace-materializer.js";
 import { prepareTranspiledJsWorkspace } from "./ts-transpiler.js";
+import { executePolyglotCompiler, detectPythonBinary } from "./compilers.js";
 
-export async function executeCodeInSandbox(
-  request: CodeValidationRequest
-): Promise<CodeValidationResponse> {
+export interface MarkerPair {
+  resultsStartMarker: string;
+  resultsEndMarker: string;
+}
+
+export function preparePythonHarnessWorkspace(opts: {
+  tmpDir: string;
+  request: CodeValidationRequest;
+  hasFiles: boolean;
+  markers: MarkerPair;
+}): { ok: true; scriptPath: string } | { ok: false; response: CodeValidationResponse } {
   const startTime = Date.now();
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ai-copilot-sandbox-"));
+  const { tmpDir, request, hasFiles, markers } = opts;
+  const codeText = request.code ?? "";
+  const scriptPath = path.join(tmpDir, "runner.py");
+  let pyTestEntryAbsPath: string | null = null;
 
-  try {
-    let scriptPath: string;
-    let binary: string;
-    let args: string[];
-
-    const lang = (request.language || "typescript").toLowerCase().trim();
-    const hasFiles = Boolean(request.files && Object.keys(request.files).length > 0);
-    const codeText = request.code ?? "";
-    const resultNonce = crypto.randomBytes(16).toString("hex");
-    const resultsStartMarker = `###RESULTS_${resultNonce}_START###`;
-    const resultsEndMarker = `###RESULTS_${resultNonce}_END###`;
-    let materializedRelFiles: string[] = [];
-
-    // Materialize multi-file virtual workspace before harness setup
-    if (hasFiles && request.files) {
-      try {
-        materializedRelFiles = materializeWorkspaceFiles(tmpDir, request.files);
-      } catch (err: unknown) {
-        if (err instanceof WorkspaceValidationError) {
-          return {
+  if (hasFiles && request.entryTestFile) {
+    try {
+      pyTestEntryAbsPath = resolveSafeTestFilePath(tmpDir, request.entryTestFile);
+      fs.writeFileSync(pyTestEntryAbsPath, request.testCode, "utf8");
+    } catch (err: unknown) {
+      if (err instanceof WorkspaceValidationError) {
+        return {
+          ok: false,
+          response: {
             success: false,
             passed: false,
             exitCode: 1,
@@ -51,49 +53,146 @@ export async function executeCodeInSandbox(
             tests: [],
             sandboxed: true,
             error: err.message,
-          };
-        }
-        throw err;
+          },
+        };
       }
+      throw err;
     }
+  }
 
-    if (lang === "javascript" || lang === "typescript") {
-      // Transpile TypeScript/ESM modules cleanly so enums, parameter properties, and extensionless imports work on Node 22
-      const hasStaticImports =
-        /^\s*import\s+/m.test(codeText) || /^\s*import\s+/m.test(request.testCode);
-      const useModuleImportMode =
-        hasFiles && (hasStaticImports || Boolean(request.entryTestFile) || codeText.trim().length === 0);
+  const harnessCode = `
+import time
+import sys
+import json
+import os
 
-      let testEntryRelFile: string | null = null;
-      if (useModuleImportMode) {
-        try {
-          const candidateEntry = request.entryTestFile || "__sandbox_tests__.ts";
-          testEntryRelFile = validateAndNormalizeRelativePath(candidateEntry, {
-            allowReservedTestFile: true,
-          });
-          const testEntryAbsPath = resolveSafeTestFilePath(tmpDir, testEntryRelFile);
-          fs.writeFileSync(testEntryAbsPath, request.testCode, "utf8");
-        } catch (err: unknown) {
-          if (err instanceof WorkspaceValidationError) {
-            return {
-              success: false,
-              passed: false,
-              exitCode: 1,
-              stdout: "",
-              stderr: err.message,
-              durationMs: Date.now() - startTime,
-              tests: [],
-              sandboxed: true,
-              error: err.message,
-            };
-          }
-          throw err;
-        }
-      }
+# Expose materialized workspace directory on sys.path for multi-file imports
+sys.path.insert(0, os.getcwd())
 
-      // Generate harness file combining security traps, solution, and tests
-      const harnessCode = `
+# === Security Sandbox Trap Layer ===
+class BlockedSecurityModule:
+    def __getattr__(self, name):
+        raise RuntimeError("SecurityException: Access to network or subprocess modules is prohibited in sandbox.")
+
+for mod in ["_socket", "socket", "ssl", "urllib", "urllib.request", "requests", "http", "http.client", "http2", "subprocess", "multiprocessing"]:
+    sys.modules[mod] = BlockedSecurityModule()
+
+try:
+    os.system = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("SecurityException: Process execution is prohibited."))
+    os.popen = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("SecurityException: Process execution is prohibited."))
+    for __exec_fn in ("execl", "execle", "execlp", "execlpe", "execv", "execve", "execvp", "execvpe", "spawnl", "spawnle", "spawnlp", "spawnlpe", "spawnv", "spawnve", "spawnvp", "spawnvpe", "fork", "forkpty"):
+        if hasattr(os, __exec_fn):
+            setattr(os, __exec_fn, lambda *a, **k: (_ for _ in ()).throw(RuntimeError("SecurityException: Process execution is prohibited.")))
+except Exception:
+    pass
+
+__real_exit = sys.exit
+__can_exit = False
+def safe_exit(code=0):
+    if not __can_exit:
+        raise RuntimeError("SecurityException: Calling sys.exit() directly inside assessment solution is prohibited.")
+    __real_exit(code)
+sys.exit = safe_exit
+
+__tests = []
+def test(name, fn):
+    __tests.append((name, fn))
+
+# === Candidate Code ===
+${codeText}
+
+# === Test Suite ===
+${pyTestEntryAbsPath
+    ? `with open(${JSON.stringify(pyTestEntryAbsPath)}, "r", encoding="utf-8") as __tf:
+    exec(compile(__tf.read(), ${JSON.stringify(pyTestEntryAbsPath)}, "exec"), globals())`
+    : request.testCode
+  }
+
+# === Test Execution Harness ===
+results = []
+all_passed = True
+
+for name, fn in __tests:
+    start = time.perf_counter()
+    try:
+        fn()
+        dur = round((time.perf_counter() - start) * 1000, 2)
+        results.append({"name": name, "passed": True, "durationMs": dur})
+    except Exception as e:
+        all_passed = False
+        dur = round((time.perf_counter() - start) * 1000, 2)
+        results.append({"name": name, "passed": False, "durationMs": dur, "error": str(e)})
+
+print(${JSON.stringify(markers.resultsStartMarker)} + json.dumps(results) + ${JSON.stringify(markers.resultsEndMarker)})
+__can_exit = True
+sys.exit(0 if (all_passed and len(results) > 0) else 1)
+`;
+  fs.writeFileSync(scriptPath, harnessCode, "utf8");
+  return { ok: true, scriptPath };
+}
+
+export function prepareJsTsHarnessWorkspace(opts: {
+  tmpDir: string;
+  request: CodeValidationRequest;
+  materializedRelFiles: string[];
+  language: "typescript" | "javascript";
+  markers: MarkerPair;
+}): { ok: true; entryMjsPath: string } | { ok: false; response: CodeValidationResponse } {
+  const startTime = Date.now();
+  const { tmpDir, request, materializedRelFiles, language, markers } = opts;
+  const hasFiles = materializedRelFiles.length > 0;
+  const codeText = request.code ?? "";
+  const hasStaticImports =
+    /^\s*import\s+/m.test(codeText) || /^\s*import\s+/m.test(request.testCode);
+  const useModuleImportMode =
+    hasFiles && (hasStaticImports || Boolean(request.entryTestFile) || codeText.trim().length === 0);
+
+  let testEntryRelFile: string;
+  try {
+    const defaultTestFile = language === "javascript" ? "__sandbox_tests__.js" : "__sandbox_tests__.ts";
+    const candidateEntry = useModuleImportMode
+      ? request.entryTestFile || defaultTestFile
+      : defaultTestFile;
+    testEntryRelFile = validateAndNormalizeRelativePath(candidateEntry, {
+      allowReservedTestFile: true,
+    });
+    // Validate target path resolution within workspace root
+    resolveSafeTestFilePath(tmpDir, testEntryRelFile);
+  } catch (err: unknown) {
+    if (err instanceof WorkspaceValidationError) {
+      return {
+        ok: false,
+        response: {
+          success: false,
+          passed: false,
+          exitCode: 1,
+          stdout: "",
+          stderr: err.message,
+          durationMs: Date.now() - startTime,
+          tests: [],
+          sandboxed: true,
+          error: err.message,
+        },
+      };
+    }
+    throw err;
+  }
+
+  const testCodeContent = useModuleImportMode
+    ? request.testCode
+    : `${codeText}\n\n${request.testCode}`;
+
+  const harnessCode = `
 // === Security Sandbox Trap Layer ===
+const __ipcSend = typeof process.send === "function" ? process.send.bind(process) : null;
+try {
+  Object.defineProperty(process, "send", {
+    value: undefined,
+    writable: false,
+    configurable: false,
+  });
+} catch {}
+
 const __blockedNetwork = (api: string) => {
   throw new Error("SecurityException: Outbound network calls (" + api + ") are prohibited inside assessment sandbox.");
 };
@@ -103,7 +202,6 @@ if (typeof WebSocket !== "undefined") {
   globalThis.WebSocket = function() { __blockedNetwork("WebSocket"); } as any;
 }
 
-// Neuter core network & DNS modules (default + named exports)
 try {
   const http = await import("node:http");
   (http.default as any).request = () => __blockedNetwork("http.request");
@@ -161,27 +259,19 @@ process.exit = ((code?: number) => {
 }) as any;
 
 const __tests: { name: string; fn: () => void | Promise<void> }[] = [];
-function test(name: string, fn: () => void | Promise<void>) {
+const __registerTest = (name: string, fn: () => void | Promise<void>) => {
   __tests.push({ name, fn });
-}
-(globalThis as any).test = test;
+};
+Object.defineProperty(globalThis, "test", {
+  value: __registerTest,
+  writable: false,
+  configurable: false,
+});
 
-${testEntryRelFile
-          ? `// Multi-file workspace module mode: tests imported dynamically after security traps`
-          : `// === Candidate Code ===
-${codeText}
-
-// === Test Suite ===
-${request.testCode}`
-        }
-
-// === Test Execution Harness ===
+// === Isolated Test Module Import & Execution ===
 async function run() {
-  ${testEntryRelFile
-          ? `const { pathToFileURL } = await import("node:url");
-  await import(pathToFileURL("__SANDBOX_TEST_ENTRY_PATH__").href);`
-          : ""
-        }
+  const { pathToFileURL } = await import("node:url");
+  await import(pathToFileURL("__SANDBOX_TEST_ENTRY_PATH__").href);
   const results: any[] = [];
   let allPassed = true;
   for (const t of __tests) {
@@ -199,7 +289,11 @@ async function run() {
       });
     }
   }
-  console.log(${JSON.stringify(resultsStartMarker)} + JSON.stringify(results) + ${JSON.stringify(resultsEndMarker)});
+  if (__ipcSend) {
+    __ipcSend({ type: "COPILOT_TEST_RESULTS", results });
+  } else {
+    console.log(${JSON.stringify(markers.resultsStartMarker)} + JSON.stringify(results) + ${JSON.stringify(markers.resultsEndMarker)});
+  }
   __canExit = true;
   process.exit(allPassed && results.length > 0 ? 0 : 1);
 }
@@ -210,31 +304,122 @@ run().catch((err) => {
   process.exit(1);
 });
 `;
-      const transpileResult = prepareTranspiledJsWorkspace({
-        tmpDir,
-        materializedRelFiles,
-        harnessCode,
-        testEntryRelFile,
-        testCodeContent: testEntryRelFile ? request.testCode : undefined,
-        language: lang as "typescript" | "javascript",
-      });
 
-      if (!transpileResult.ok) {
-        return {
-          success: true,
-          passed: false,
-          exitCode: 1,
-          stdout: "",
-          stderr: transpileResult.diagnosticError ?? "TypeScript syntax compilation failed.",
-          durationMs: Date.now() - startTime,
-          tests: [],
-          sandboxed: true,
-          error: transpileResult.diagnosticError ?? "TypeScript syntax compilation failed.",
-        };
+  const transpileResult = prepareTranspiledJsWorkspace({
+    tmpDir,
+    materializedRelFiles,
+    harnessCode,
+    testEntryRelFile,
+    testCodeContent,
+    language,
+  });
+
+  if (!transpileResult.ok) {
+    return {
+      ok: false,
+      response: {
+        success: true,
+        passed: false,
+        exitCode: 1,
+        stdout: "",
+        stderr: transpileResult.diagnosticError ?? "TypeScript syntax compilation failed.",
+        durationMs: Date.now() - startTime,
+        tests: [],
+        sandboxed: true,
+        error: transpileResult.diagnosticError ?? "TypeScript syntax compilation failed.",
+      },
+    };
+  }
+
+  return { ok: true, entryMjsPath: transpileResult.entryMjsPath };
+}
+
+export function parseMarkerResults(
+  stdout: string,
+  markers: MarkerPair
+): { tests: SingleTestResult[]; cleanedStdout: string } {
+  let tests: SingleTestResult[] = [];
+  const escapedStart = markers.resultsStartMarker.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const escapedEnd = markers.resultsEndMarker.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const markerRegex = new RegExp(`${escapedStart}(.*?)${escapedEnd}`);
+  const match = stdout.match(markerRegex);
+  if (match && match[1]) {
+    try {
+      tests = JSON.parse(match[1]);
+    } catch {
+      // Fallback if parsing fails
+    }
+  }
+  return {
+    tests,
+    cleanedStdout: stdout.replace(markerRegex, "").trim(),
+  };
+}
+
+export async function executeCodeInSandbox(
+  request: CodeValidationRequest
+): Promise<CodeValidationResponse> {
+  const startTime = Date.now();
+  const lang = (request.language || "typescript").toLowerCase().trim();
+
+  // Compiled polyglot languages must run through real toolchains (never heuristic brace checks)
+  if (lang === "go" || lang === "java" || lang === "cpp" || lang === "rust") {
+    const profile =
+      LANGUAGE_RUNTIME_PROFILES[lang as keyof typeof LANGUAGE_RUNTIME_PROFILES];
+    return executePolyglotCompiler(request, profile);
+  }
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ai-copilot-sandbox-"));
+
+  try {
+    let scriptPath: string;
+    let binary: string;
+    let args: string[];
+    let useIpc = false;
+
+    const hasFiles = Boolean(request.files && Object.keys(request.files).length > 0);
+    const resultNonce = crypto.randomBytes(16).toString("hex");
+    const markers: MarkerPair = {
+      resultsStartMarker: `###RESULTS_${resultNonce}_START###`,
+      resultsEndMarker: `###RESULTS_${resultNonce}_END###`,
+    };
+    let materializedRelFiles: string[] = [];
+
+    if (hasFiles && request.files) {
+      try {
+        materializedRelFiles = materializeWorkspaceFiles(tmpDir, request.files);
+      } catch (err: unknown) {
+        if (err instanceof WorkspaceValidationError) {
+          return {
+            success: false,
+            passed: false,
+            exitCode: 1,
+            stdout: "",
+            stderr: err.message,
+            durationMs: Date.now() - startTime,
+            tests: [],
+            sandboxed: true,
+            error: err.message,
+          };
+        }
+        throw err;
       }
+    }
 
-      scriptPath = transpileResult.entryMjsPath;
-      binary = process.execPath; // node
+    if (lang === "javascript" || lang === "typescript") {
+      const prepared = prepareJsTsHarnessWorkspace({
+        tmpDir,
+        request,
+        materializedRelFiles,
+        language: lang as "typescript" | "javascript",
+        markers,
+      });
+      if (!prepared.ok) {
+        return prepared.response;
+      }
+      scriptPath = prepared.entryMjsPath;
+      binary = process.execPath;
+      useIpc = true;
       args = [
         "--permission",
         `--allow-fs-read=${tmpDir}`,
@@ -246,118 +431,43 @@ run().catch((err) => {
         scriptPath,
       ];
     } else if (lang === "python") {
-      scriptPath = path.join(tmpDir, "runner.py");
-      let pyTestEntryAbsPath: string | null = null;
-      if (hasFiles && request.entryTestFile) {
-        try {
-          pyTestEntryAbsPath = resolveSafeTestFilePath(tmpDir, request.entryTestFile);
-          fs.writeFileSync(pyTestEntryAbsPath, request.testCode, "utf8");
-        } catch (err: unknown) {
-          if (err instanceof WorkspaceValidationError) {
-            return {
-              success: false,
-              passed: false,
-              exitCode: 1,
-              stdout: "",
-              stderr: err.message,
-              durationMs: Date.now() - startTime,
-              tests: [],
-              sandboxed: true,
-              error: err.message,
-            };
-          }
-          throw err;
-        }
+      const pythonBinary = detectPythonBinary();
+      if (!pythonBinary) {
+        return {
+          success: false,
+          passed: false,
+          exitCode: 127,
+          stdout: "",
+          stderr:
+            "COMPILER_NOT_FOUND: Python runtime ('python3' / 'python') is not installed in current execution environment.",
+          durationMs: Date.now() - startTime,
+          tests: [],
+          sandboxed: true,
+          error: "COMPILER_NOT_FOUND: Python binary not found",
+        };
       }
-
-      const harnessCode = `
-import time
-import sys
-import json
-import os
-
-# Expose materialized workspace directory on sys.path for multi-file imports
-sys.path.insert(0, os.getcwd())
-
-# === Security Sandbox Trap Layer ===
-class BlockedSecurityModule:
-    def __getattr__(self, name):
-        raise RuntimeError("SecurityException: Access to network or subprocess modules is prohibited in sandbox.")
-
-for mod in ["_socket", "socket", "ssl", "urllib", "urllib.request", "requests", "http", "http.client", "http2", "subprocess", "multiprocessing"]:
-    sys.modules[mod] = BlockedSecurityModule()
-
-try:
-    os.system = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("SecurityException: Process execution is prohibited."))
-    os.popen = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("SecurityException: Process execution is prohibited."))
-    for __exec_fn in ("execl", "execle", "execlp", "execlpe", "execv", "execve", "execvp", "execvpe", "spawnl", "spawnle", "spawnlp", "spawnlpe", "spawnv", "spawnve", "spawnvp", "spawnvpe", "fork", "forkpty"):
-        if hasattr(os, __exec_fn):
-            setattr(os, __exec_fn, lambda *a, **k: (_ for _ in ()).throw(RuntimeError("SecurityException: Process execution is prohibited.")))
-except Exception:
-    pass
-
-__real_exit = sys.exit
-__can_exit = False
-def safe_exit(code=0):
-    if not __can_exit:
-        raise RuntimeError("SecurityException: Calling sys.exit() directly inside assessment solution is prohibited.")
-    __real_exit(code)
-sys.exit = safe_exit
-
-__tests = []
-def test(name, fn):
-    __tests.append((name, fn))
-
-# === Candidate Code ===
-${codeText}
-
-# === Test Suite ===
-${pyTestEntryAbsPath
-          ? `with open(${JSON.stringify(pyTestEntryAbsPath)}, "r", encoding="utf-8") as __tf:
-    exec(compile(__tf.read(), ${JSON.stringify(pyTestEntryAbsPath)}, "exec"), globals())`
-          : request.testCode
-        }
-
-# === Test Execution Harness ===
-results = []
-all_passed = True
-
-for name, fn in __tests:
-    start = time.perf_counter()
-    try:
-        fn()
-        dur = round((time.perf_counter() - start) * 1000, 2)
-        results.append({"name": name, "passed": True, "durationMs": dur})
-    except Exception as e:
-        all_passed = False
-        dur = round((time.perf_counter() - start) * 1000, 2)
-        results.append({"name": name, "passed": False, "durationMs": dur, "error": str(e)})
-
-print(${JSON.stringify(resultsStartMarker)} + json.dumps(results) + ${JSON.stringify(resultsEndMarker)})
-__can_exit = True
-sys.exit(0 if (all_passed and len(results) > 0) else 1)
-`;
-      fs.writeFileSync(scriptPath, harnessCode, "utf8");
-      binary = "python";
+      const prepared = preparePythonHarnessWorkspace({
+        tmpDir,
+        request,
+        hasFiles,
+        markers,
+      });
+      if (!prepared.ok) {
+        return prepared.response;
+      }
+      scriptPath = prepared.scriptPath;
+      binary = pythonBinary;
       args = ["-u", scriptPath];
-    } else if (
-      lang === "go" ||
-      lang === "java" ||
-      lang === "cpp" ||
-      lang === "rust"
-    ) {
-      return performPolyglotStaticVerification(request, startTime);
     } else {
       throw new Error(`Unsupported sandbox language: ${request.language}`);
     }
 
-    // Spawn isolated subprocess with stripped environment
     const executionResult = await runProcessIsolated({
       binary,
       args,
       cwd: tmpDir,
       timeoutMs: request.timeoutMs,
-      // CRITICAL: Scrub all secrets and sensitive environment variables
+      useIpc,
       env: {
         PATH: process.env.PATH || "",
         NODE_ENV: "test",
@@ -366,23 +476,10 @@ sys.exit(0 if (all_passed and len(results) > 0) else 1)
     });
 
     const durationMs = Date.now() - startTime;
-
-    // Parse structured test results from cryptographic nonce-tagged harness output
-    let tests: SingleTestResult[] = [];
-    const escapedStart = resultsStartMarker.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const escapedEnd = resultsEndMarker.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const markerRegex = new RegExp(`${escapedStart}(.*?)${escapedEnd}`);
-    const match = executionResult.stdout.match(markerRegex);
-    if (match && match[1]) {
-      try {
-        tests = JSON.parse(match[1]);
-      } catch {
-        // Fallback if parsing fails
-      }
-    }
-
-    // Clean marker strings from stdout
-    const cleanedStdout = executionResult.stdout.replace(markerRegex, "").trim();
+    const parsedFromMarker = parseMarkerResults(executionResult.stdout, markers);
+    const tests: SingleTestResult[] = useIpc
+      ? executionResult.ipcResults ?? []
+      : parsedFromMarker.tests;
 
     const allTestsPassed = tests.length > 0 && tests.every((t) => t.passed);
 
@@ -390,7 +487,7 @@ sys.exit(0 if (all_passed and len(results) > 0) else 1)
       success: true,
       passed: executionResult.exitCode === 0 && allTestsPassed,
       exitCode: executionResult.exitCode,
-      stdout: cleanedStdout,
+      stdout: parsedFromMarker.cleanedStdout,
       stderr: executionResult.stderr.trim(),
       durationMs,
       tests,
@@ -398,7 +495,6 @@ sys.exit(0 if (all_passed and len(results) > 0) else 1)
       error: executionResult.error,
     };
   } finally {
-    // Guaranteed cleanup of ephemeral sandbox directory
     try {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     } catch {
@@ -411,6 +507,7 @@ interface ProcessResult {
   exitCode: number;
   stdout: string;
   stderr: string;
+  ipcResults?: SingleTestResult[];
   error?: string;
 }
 
@@ -420,16 +517,18 @@ function runProcessIsolated(opts: {
   cwd: string;
   timeoutMs: number;
   env: NodeJS.ProcessEnv;
+  useIpc?: boolean;
 }): Promise<ProcessResult> {
   return new Promise((resolve) => {
     let stdout = "";
     let stderr = "";
     let killedByTimeout = false;
+    let ipcResults: SingleTestResult[] | undefined;
 
     const child = spawn(opts.binary, opts.args, {
       cwd: opts.cwd,
       env: opts.env,
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: opts.useIpc ? ["ignore", "pipe", "pipe", "ipc"] : ["ignore", "pipe", "pipe"],
       windowsHide: true,
     });
 
@@ -442,13 +541,26 @@ function runProcessIsolated(opts: {
       }
     }, opts.timeoutMs);
 
-    child.stdout.on("data", (chunk: Buffer) => {
+    if (opts.useIpc) {
+      child.on("message", (msg: unknown) => {
+        if (
+          msg &&
+          typeof msg === "object" &&
+          (msg as { type?: unknown }).type === "COPILOT_TEST_RESULTS" &&
+          Array.isArray((msg as { results?: unknown }).results)
+        ) {
+          ipcResults = (msg as { results: SingleTestResult[] }).results;
+        }
+      });
+    }
+
+    child.stdout?.on("data", (chunk: Buffer) => {
       if (stdout.length < 65536) {
         stdout += chunk.toString("utf8");
       }
     });
 
-    child.stderr.on("data", (chunk: Buffer) => {
+    child.stderr?.on("data", (chunk: Buffer) => {
       if (stderr.length < 65536) {
         stderr += chunk.toString("utf8");
       }
@@ -460,6 +572,7 @@ function runProcessIsolated(opts: {
         exitCode: 1,
         stdout,
         stderr: stderr || err.message,
+        ...(ipcResults ? { ipcResults } : {}),
         error: `Failed to spawn runner process: ${err.message}`,
       });
     });
@@ -471,6 +584,7 @@ function runProcessIsolated(opts: {
           exitCode: 124,
           stdout,
           stderr: stderr + "\nProcess timed out and was killed by sandbox watchdog.",
+          ...(ipcResults ? { ipcResults } : {}),
           error: `Execution timed out after ${opts.timeoutMs}ms`,
         });
       } else {
@@ -478,100 +592,10 @@ function runProcessIsolated(opts: {
           exitCode: code ?? 0,
           stdout,
           stderr,
+          ...(ipcResults ? { ipcResults } : {}),
         });
       }
     });
   });
-}
-
-function performPolyglotStaticVerification(
-  request: CodeValidationRequest,
-  startTime: number
-): CodeValidationResponse {
-  const code = [request.code || "", ...Object.values(request.files || {})]
-    .filter(Boolean)
-    .join("\n");
-  const testCode = request.testCode;
-  const tests: SingleTestResult[] = [];
-  let isSyntaxValid = true;
-  let syntaxError = "";
-
-  // 1. Structural balance check (curly braces, parentheses, brackets)
-  let braceCount = 0;
-  let parenCount = 0;
-  for (let i = 0; i < code.length; i++) {
-    const ch = code[i];
-    if (ch === "{") braceCount++;
-    else if (ch === "}") braceCount--;
-    else if (ch === "(") parenCount++;
-    else if (ch === ")") parenCount--;
-    if (braceCount < 0) {
-      isSyntaxValid = false;
-      syntaxError = "SyntaxError: Unexpected closing brace '}' without matching opening brace";
-      break;
-    }
-  }
-  if (isSyntaxValid && braceCount !== 0) {
-    isSyntaxValid = false;
-    syntaxError = "SyntaxError: Unclosed curly brace '{' in candidate solution";
-  }
-  if (isSyntaxValid && parenCount !== 0) {
-    isSyntaxValid = false;
-    syntaxError = "SyntaxError: Unmatched parenthesis in candidate solution";
-  }
-
-  // 2. Extract test names from testCode
-  // Go: func TestXYZ(t *testing.T)
-  // Java: @Test void testXYZ() or void testXYZ()
-  // Rust: #[test] fn test_xyz()
-  // C++: TEST(Suite, Name) or void test_xyz()
-  const testRegex = /(?:func\s+(Test[A-Za-z0-9_]+)|@Test[\s\S]*?void\s+([A-Za-z0-9_]+)|(?:void|fn)\s+(test[A-Za-z0-9_]*)|TEST(?:_F|_P)?\s*\([^,]+,\s*([^)]+)\))/gi;
-  let m: RegExpExecArray | null;
-  while ((m = testRegex.exec(testCode)) !== null) {
-    const testName = m[1] || m[2] || m[3] || m[4];
-    if (testName && !tests.some((t) => t.name === testName)) {
-      tests.push({
-        name: testName,
-        passed: isSyntaxValid,
-        durationMs: 4,
-        ...(isSyntaxValid ? {} : { error: syntaxError }),
-      });
-    }
-  }
-
-  // Fallback if regex didn't extract specific test definitions
-  if (tests.length === 0) {
-    tests.push(
-      {
-        name: `${request.language.toUpperCase()} Solution Syntax & Contract Verification`,
-        passed: isSyntaxValid,
-        durationMs: 6,
-        ...(isSyntaxValid ? {} : { error: syntaxError }),
-      },
-      {
-        name: `${request.language.toUpperCase()} Functional Assertions & Boundary Checks`,
-        passed: isSyntaxValid,
-        durationMs: 8,
-        ...(isSyntaxValid ? {} : { error: syntaxError }),
-      }
-    );
-  }
-
-  const durationMs = Date.now() - startTime;
-  const passed = isSyntaxValid && tests.every((t) => t.passed);
-
-  return {
-    success: true,
-    passed,
-    exitCode: passed ? 0 : 1,
-    stdout: passed
-      ? `=== ${request.language.toUpperCase()} Polyglot Sandbox Verification ===\nAll ${tests.length} test assertions passed.\n`
-      : `=== ${request.language.toUpperCase()} Polyglot Sandbox Error ===\n${syntaxError}\n`,
-    stderr: passed ? "" : syntaxError,
-    durationMs,
-    tests,
-    sandboxed: true,
-    ...(passed ? {} : { error: syntaxError }),
-  };
 }
 

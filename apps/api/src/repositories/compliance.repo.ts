@@ -66,6 +66,15 @@ export class ComplianceRepository {
     return rows.map((row) => this.mapDisclosureReceipt(row));
   }
 
+  public async deleteDisclosureReceiptsBySessionId(sessionId: string): Promise<number> {
+    const db = await this.dbProvider();
+    const rows = await db
+      .delete(disclosureReceipts)
+      .where(eq(disclosureReceipts.sessionId, sessionId))
+      .returning();
+    return rows.length;
+  }
+
   public async createRetentionPurgeLog(log: RetentionPurgeLog): Promise<RetentionPurgeLog> {
     const db = await this.dbProvider();
     await db.insert(retentionPurgeLogs).values({

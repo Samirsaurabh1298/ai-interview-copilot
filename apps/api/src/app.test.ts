@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { buildApp } from "./app.js";
 import { loadConfig } from "./config.js";
+import { createAuthedTestOrg } from "./test-helpers/auth-helper.js";
 
 describe("API Integration Tests", () => {
   let app: FastifyInstance;
@@ -14,23 +15,13 @@ describe("API Integration Tests", () => {
     app = await buildApp(config);
     await app.ready();
 
-    const orgRes = await app.inject({
-      method: "POST",
-      url: "/api/v1/organizations",
-      payload: {
-        name: "Integration Test Org",
-        slug: "app-test-org-" + Date.now(),
-        ownerEmail: "app-owner@test.local",
-        ownerName: "App Owner",
-      },
+    const created = await createAuthedTestOrg(app, {
+      name: "Integration Test Org",
+      slug: "app-test-org-" + Date.now(),
+      ownerEmail: "app-owner@test.local",
+      ownerName: "App Owner",
     });
-    const orgId = JSON.parse(orgRes.body).organization.id;
-    const tokRes = await app.inject({
-      method: "POST",
-      url: "/api/v1/auth/token",
-      payload: { organizationId: orgId, email: "app-owner@test.local" },
-    });
-    memberToken = JSON.parse(tokRes.body).token;
+    memberToken = created.token;
   });
 
   afterAll(async () => {
@@ -52,6 +43,7 @@ describe("API Integration Tests", () => {
     const res = await app.inject({
       method: "GET",
       url: "/api/v1/providers",
+      headers: { authorization: `Bearer ${memberToken}` },
     });
 
     expect(res.statusCode).toBe(200);
@@ -62,11 +54,7 @@ describe("API Integration Tests", () => {
 
   it("generates a structured answer on POST /api/v1/answers/generate", async () => {
     const sessionId = "sess_basic_answer_" + Date.now();
-    await app.inject({
-      method: "POST",
-      url: "/api/v1/assessment/session",
-      payload: { sessionId, policy: { maxBudgetUsd: 0.25 } },
-    });
+    (app as any).gateway.initializeSession(sessionId, { maxBudgetUsd: 0.25 });
 
     const res = await app.inject({
       method: "POST",
@@ -107,6 +95,7 @@ describe("API Integration Tests", () => {
     const res = await app.inject({
       method: "GET",
       url: "/api/v1/assessment/policy",
+      headers: { authorization: `Bearer ${memberToken}` },
     });
 
     expect(res.statusCode).toBe(200);
@@ -120,6 +109,7 @@ describe("API Integration Tests", () => {
     const res = await app.inject({
       method: "POST",
       url: "/api/v1/assessment/evaluate",
+      headers: { authorization: `Bearer ${memberToken}` },
       payload: {
         sessionId: "sess_integration_test",
         candidateId: "cand_test_42",
@@ -144,19 +134,11 @@ describe("API Integration Tests", () => {
   it("enforces concurrent budget quota: prevents race conditions from exceeding budget limit", async () => {
     const sessionId = "sess_concurrent_test_" + Date.now();
     // Initialize session with budget that allows 1 query reservation but rejects concurrent attempts ($0.025 USD)
-    const initRes = await app.inject({
-      method: "POST",
-      url: "/api/v1/assessment/session",
-      payload: {
-        sessionId,
-        policy: {
-          maxBudgetUsd: 0.025,
-          warningThresholdPercent: 80,
-          timeLimitSeconds: 3600,
-        },
-      },
+    (app as any).gateway.initializeSession(sessionId, {
+      maxBudgetUsd: 0.025,
+      warningThresholdPercent: 80,
+      timeLimitSeconds: 3600,
     });
-    expect(initRes.statusCode).toBe(201);
 
     // Dispatch 8 simultaneous requests against this session
     const concurrentRequests = Array.from({ length: 8 }).map(() =>
@@ -173,7 +155,6 @@ describe("API Integration Tests", () => {
     );
 
     const responses = await Promise.all(concurrentRequests);
-    const statusCodes = responses.map((r) => r.statusCode);
 
     // Requests within budget succeed (200), and concurrent requests exceeding budget are locked out with 429
     const succeeded = responses.filter((r) => r.statusCode === 200);
@@ -190,6 +171,7 @@ describe("API Integration Tests", () => {
     const budgetRes = await app.inject({
       method: "GET",
       url: `/api/v1/assessment/budget/${sessionId}`,
+      headers: { authorization: `Bearer ${memberToken}` },
     });
     expect(budgetRes.statusCode).toBe(200);
     const budget = JSON.parse(budgetRes.body);
@@ -200,20 +182,15 @@ describe("API Integration Tests", () => {
   it("enforces session expiration integrity: rejects AI requests when session time limit has elapsed", async () => {
     const sessionId = "sess_expired_test_" + Date.now();
     // Initialize session with a 1-second limit created 5 seconds ago
-    const pastDate = new Date(Date.now() - 5000).toISOString();
-    const initRes = await app.inject({
-      method: "POST",
-      url: "/api/v1/assessment/session",
-      payload: {
-        sessionId,
-        policy: {
-          maxBudgetUsd: 0.25,
-          timeLimitSeconds: 1,
-        },
-        createdAt: pastDate,
+    const pastDate = new Date(Date.now() - 5000);
+    (app as any).gateway.initializeSession(
+      sessionId,
+      {
+        maxBudgetUsd: 0.25,
+        timeLimitSeconds: 1,
       },
-    });
-    expect(initRes.statusCode).toBe(201);
+      pastDate
+    );
 
     const res = await app.inject({
       method: "POST",
@@ -234,15 +211,8 @@ describe("API Integration Tests", () => {
 
   it("releases budget reservation when AI provider call fails without penalizing candidate", async () => {
     const sessionId = "sess_release_test_" + Date.now();
-    await app.inject({
-      method: "POST",
-      url: "/api/v1/assessment/session",
-      payload: {
-        sessionId,
-        policy: {
-          maxBudgetUsd: 0.05,
-        },
-      },
+    (app as any).gateway.initializeSession(sessionId, {
+      maxBudgetUsd: 0.05,
     });
 
     // Request with non-existent provider to trigger error
@@ -263,7 +233,9 @@ describe("API Integration Tests", () => {
     const budgetRes = await app.inject({
       method: "GET",
       url: `/api/v1/assessment/budget/${sessionId}`,
+      headers: { authorization: `Bearer ${memberToken}` },
     });
+    expect(budgetRes.statusCode).toBe(200);
     const budget = JSON.parse(budgetRes.body);
     expect(budget.consumedBudgetUsd).toBe(0);
     expect(budget.remainingBudgetUsd).toBe(0.05);

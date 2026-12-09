@@ -396,6 +396,13 @@ export const AssessmentWorkspace: React.FC<AssessmentWorkspaceProps> = ({
     }
     setActiveTaskIndex(newIdx);
     const nextTask = tasks[newIdx];
+    if (nextTask && sessionData?.sessionId && sessionData.candidateToken) {
+      void ApiClient.setActiveTask(
+        sessionData.sessionId,
+        nextTask.id,
+        sessionData.candidateToken
+      ).catch(() => {});
+    }
     if (nextTask && nextTask.type === "coding_challenge") {
       const nextCode = taskCodes[nextTask.id] || nextTask.config?.starterCode || sessionData?.starterCode || STARTER_CODE;
       setCode(nextCode);
@@ -718,6 +725,14 @@ export const AssessmentWorkspace: React.FC<AssessmentWorkspaceProps> = ({
           );
           if (preferredIdx >= 0) {
             setActiveTaskIndex(preferredIdx);
+            const preferredTask = template.tasks[preferredIdx];
+            if (preferredTask && session.id && issuedCandToken) {
+              void ApiClient.setActiveTask(
+                session.id,
+                preferredTask.id,
+                issuedCandToken
+              ).catch(() => {});
+            }
           }
 
           const nextRepoFiles: Record<string, { content: string; isReadOnly?: boolean }> = {};

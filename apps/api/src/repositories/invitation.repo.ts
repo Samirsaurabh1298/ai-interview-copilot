@@ -84,6 +84,21 @@ export class InvitationRepository {
     return this.mapInvitation(rows[0]);
   }
 
+  public async redactPiiBySessionId(sessionId: string): Promise<number> {
+    const db = await this.dbProvider();
+    const redactedToken = `erased-${sessionId.slice(-10)}@redacted.invalid`;
+    const rows = await db
+      .update(candidateInvitations)
+      .set({
+        candidateEmail: redactedToken,
+        candidateName: "[REDACTED]",
+        accommodationNote: null,
+      })
+      .where(eq(candidateInvitations.sessionId, sessionId))
+      .returning();
+    return rows.length;
+  }
+
   private mapInvitation(row: typeof candidateInvitations.$inferSelect): CandidateInvitation {
     return {
       id: row.id,

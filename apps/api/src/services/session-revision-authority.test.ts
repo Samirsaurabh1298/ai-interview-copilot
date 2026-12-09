@@ -6,6 +6,7 @@ import {
 } from "@ai-copilot/contracts";
 import type { AssessmentSessionService } from "./session.js";
 import type { SessionRepository } from "../repositories/session.repo.js";
+import { getSeededAcmeAuth } from "../test-helpers/auth-helper.js";
 
 describe("LOOP 10.0.4.2.3: Server Revision Authority & Autosave Idempotency Suite", () => {
   let app: FastifyInstance;
@@ -32,20 +33,17 @@ describe("LOOP 10.0.4.2.3: Server Revision Authority & Autosave Idempotency Suit
 
     await app.ready();
 
-    const orgRes = await app.inject({ method: "GET", url: "/api/v1/organizations" });
-    const { organizations } = JSON.parse(orgRes.body);
-    orgId = organizations[0].id;
+    const auth = await getSeededAcmeAuth(app, "priya@acme.corp");
+    orgId = auth.orgId;
+    adminToken = auth.token;
 
-    const tmplRes = await app.inject({ method: "GET", url: `/api/v1/templates?organizationId=${orgId}` });
+    const tmplRes = await app.inject({
+      method: "GET",
+      url: `/api/v1/templates?organizationId=${orgId}`,
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
     const { templates } = JSON.parse(tmplRes.body);
     templateId = templates[0].id;
-
-    const authRes = await app.inject({
-      method: "POST",
-      url: "/api/v1/auth/token",
-      payload: { organizationId: orgId, email: "priya@acme.corp" },
-    });
-    adminToken = JSON.parse(authRes.body).token;
 
     sessionService = (app as any).sessionService;
     sessionRepo = sessionService.getRepo();

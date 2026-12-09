@@ -12,6 +12,7 @@ import { SessionEventsService } from "./session-events.js";
 import { SessionRepository } from "../repositories/session.repo.js";
 import { SubmissionRepository } from "../repositories/submission.repo.js";
 import { SessionState } from "@ai-copilot/contracts";
+import { getSeededAcmeAuth } from "../test-helpers/auth-helper.js";
 
 describe("LOOP 10.0.4: Assessment Lifecycle State Machine, CAS & Concurrency Suite", () => {
   let app: FastifyInstance;
@@ -46,23 +47,17 @@ describe("LOOP 10.0.4: Assessment Lifecycle State Machine, CAS & Concurrency Sui
     await app.ready();
 
     // 1. Retrieve seeded organization & template
-    const orgRes = await app.inject({ method: "GET", url: "/api/v1/organizations" });
-    const { organizations } = JSON.parse(orgRes.body);
-    orgId = organizations[0].id;
+    const acme = await getSeededAcmeAuth(app, "priya@acme.corp");
+    orgId = acme.orgId;
+    adminToken = acme.token;
 
     const tmplRes = await app.inject({
       method: "GET",
       url: `/api/v1/templates?organizationId=${orgId}`,
+      headers: { authorization: `Bearer ${adminToken}` },
     });
     const { templates } = JSON.parse(tmplRes.body);
     templateId = templates[0].id;
-
-    const authRes = await app.inject({
-      method: "POST",
-      url: "/api/v1/auth/token",
-      payload: { organizationId: orgId, email: "priya@acme.corp" },
-    });
-    adminToken = JSON.parse(authRes.body).token;
 
     // Use authoritative app services
     sessionService = (app as any).sessionService;
@@ -100,6 +95,7 @@ describe("LOOP 10.0.4: Assessment Lifecycle State Machine, CAS & Concurrency Sui
       invitation,
       sessionBootstrap,
       sessionId: sessionBootstrap.sessionId as string,
+      candidateToken: sessionBootstrap.candidateToken as string,
     };
   }
 
@@ -181,7 +177,7 @@ describe("LOOP 10.0.4: Assessment Lifecycle State Machine, CAS & Concurrency Sui
   // 3. Duplicate submission requests (Idempotency)
   // --------------------------------------------------------------------------
   it("Test 3: handles rapid duplicate submission requests idempotently", async () => {
-    const { sessionId } = await createCandidateSession("duplicate@test.com", "Multi Clicker");
+    const { sessionId, candidateToken } = await createCandidateSession("duplicate@test.com", "Multi Clicker");
 
     const payload = {
       finalCode: "export function handleMultiClicks() { return 'one_artifact'; }",
@@ -189,7 +185,12 @@ describe("LOOP 10.0.4: Assessment Lifecycle State Machine, CAS & Concurrency Sui
     };
 
     const requests = Array.from({ length: 5 }, () =>
-      app.inject({ method: "POST", url: `/api/v1/sessions/${sessionId}/submit`, payload })
+      app.inject({
+        method: "POST",
+        url: `/api/v1/sessions/${sessionId}/submit`,
+        headers: { Authorization: `Bearer ${candidateToken}` },
+        payload,
+      })
     );
 
     const responses = await Promise.all(requests);
@@ -298,13 +299,14 @@ describe("LOOP 10.0.4: Assessment Lifecycle State Machine, CAS & Concurrency Sui
   // 7. Grace period strictly locks candidate edits & ignores unpersisted code
   // --------------------------------------------------------------------------
   it("Test 7: strictly rejects candidate code edits during grace period and seals last snapshot", async () => {
-    const { sessionId } = await createCandidateSession("grace_strict@test.com", "Grace Candidate");
+    const { sessionId, candidateToken } = await createCandidateSession("grace_strict@test.com", "Grace Candidate");
 
     // Candidate saves valid work before deadline
     const acknowledgedSnapshot = "export function legitWork() { return 'saved_before_deadline'; }";
     await app.inject({
       method: "PATCH",
       url: `/api/v1/sessions/${sessionId}/workspace`,
+      headers: { Authorization: `Bearer ${candidateToken}` },
       payload: {
         code: acknowledgedSnapshot,
         baseRevision: 0,
@@ -321,6 +323,7 @@ describe("LOOP 10.0.4: Assessment Lifecycle State Machine, CAS & Concurrency Sui
     const patchRes = await app.inject({
       method: "PATCH",
       url: `/api/v1/sessions/${sessionId}/workspace`,
+      headers: { Authorization: `Bearer ${candidateToken}` },
       payload: {
         code: "export const lateCheatingCode = true;",
         baseRevision: 1,
@@ -333,6 +336,7 @@ describe("LOOP 10.0.4: Assessment Lifecycle State Machine, CAS & Concurrency Sui
     const submitRes = await app.inject({
       method: "POST",
       url: `/api/v1/sessions/${sessionId}/submit`,
+      headers: { Authorization: `Bearer ${candidateToken}` },
       payload: {
         finalCode: "export const injectedLateCode = true;",
         technicalExplanation: "Attempted to submit modified code during grace window",
@@ -407,7 +411,7 @@ describe("LOOP 10.0.4: Assessment Lifecycle State Machine, CAS & Concurrency Sui
   // 9. Reconnect and refresh after terminal SUBMITTED state (Permanent Sealing)
   // --------------------------------------------------------------------------
   it("Test 9: candidate cannot re-enter or reopen session after terminal submission", async () => {
-    const { sessionId, invitation } = await createCandidateSession("sealed@test.com", "Terminal Candidate");
+    const { sessionId, invitation, candidateToken } = await createCandidateSession("sealed@test.com", "Terminal Candidate");
 
     // Finalize session
     await submissionService.submitAssessment(sessionId, {
@@ -428,6 +432,7 @@ describe("LOOP 10.0.4: Assessment Lifecycle State Machine, CAS & Concurrency Sui
     const hbRes = await app.inject({
       method: "GET",
       url: `/api/v1/sessions/${sessionId}/heartbeat`,
+      headers: { Authorization: `Bearer ${candidateToken}` },
     });
     expect(hbRes.statusCode).toBe(200);
     const hb = hbRes.json();

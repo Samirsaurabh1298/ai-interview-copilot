@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { buildApp } from "../app.js";
 import { AuthService } from "../services/auth.js";
+import { getProvisioningHeaders } from "../test-helpers/auth-helper.js";
 
 describe("AI Cost Analytics & Token Budget Forecasting (Task 20)", () => {
   let app: FastifyInstance;
@@ -38,6 +39,7 @@ describe("AI Cost Analytics & Token Budget Forecasting (Task 20)", () => {
     const orgAlphaRes = await app.inject({
       method: "POST",
       url: "/api/v1/organizations",
+      headers: getProvisioningHeaders(app),
       payload: {
         name: "Analytics Testing Corp",
         slug: "analytics-corp",
@@ -72,6 +74,7 @@ describe("AI Cost Analytics & Token Budget Forecasting (Task 20)", () => {
     const orgBetaRes = await app.inject({
       method: "POST",
       url: "/api/v1/organizations",
+      headers: getProvisioningHeaders(app),
       payload: {
         name: "Beta Analytics Ltd",
         slug: "beta-analytics-ltd",

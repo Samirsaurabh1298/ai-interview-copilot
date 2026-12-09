@@ -1,9 +1,11 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { buildApp } from "../app.js";
+import { getSeededAcmeAuth } from "../test-helpers/auth-helper.js";
 
 describe("Candidate Practice Studio Routes (Task 21)", () => {
   let app: FastifyInstance;
+  let token: string;
 
   beforeAll(async () => {
     app = await buildApp({
@@ -18,8 +20,9 @@ describe("Candidate Practice Studio Routes (Task 21)", () => {
       GROQ_API_KEY: undefined,
       JWT_SECRET: "super-secure-production-grade-jwt-secret-key-32-bytes",
       DEFAULT_AI_PROVIDER: "mock",
-    });
+    } as any);
     await app.ready();
+    token = (await getSeededAcmeAuth(app)).token;
   });
 
   afterAll(async () => {
@@ -30,6 +33,7 @@ describe("Candidate Practice Studio Routes (Task 21)", () => {
     const res = await app.inject({
       method: "GET",
       url: "/api/v1/practice/challenges",
+      headers: { authorization: `Bearer ${token}` },
     });
 
     expect(res.statusCode).toBe(200);
@@ -50,6 +54,7 @@ describe("Candidate Practice Studio Routes (Task 21)", () => {
     const res = await app.inject({
       method: "GET",
       url: "/api/v1/practice/challenges?track=frontend&difficulty=mid",
+      headers: { authorization: `Bearer ${token}` },
     });
 
     expect(res.statusCode).toBe(200);
@@ -65,6 +70,7 @@ describe("Candidate Practice Studio Routes (Task 21)", () => {
     const res = await app.inject({
       method: "GET",
       url: "/api/v1/practice/challenges/chal_frontend_ticket_queue",
+      headers: { authorization: `Bearer ${token}` },
     });
 
     expect(res.statusCode).toBe(200);
@@ -78,6 +84,7 @@ describe("Candidate Practice Studio Routes (Task 21)", () => {
     const res = await app.inject({
       method: "GET",
       url: "/api/v1/practice/challenges/non_existent_challenge_999",
+      headers: { authorization: `Bearer ${token}` },
     });
 
     expect(res.statusCode).toBe(404);
@@ -88,6 +95,7 @@ describe("Candidate Practice Studio Routes (Task 21)", () => {
     const res = await app.inject({
       method: "POST",
       url: "/api/v1/practice/evaluate",
+      headers: { authorization: `Bearer ${token}` },
       payload: {
         challengeId: "chal_frontend_ticket_queue",
         candidateCode: `export function sortTickets(tickets) { return [...tickets].sort((a,b) => b.priority.localeCompare(a.priority) || a.createdAt - b.createdAt); }`,
@@ -131,6 +139,7 @@ describe("Candidate Practice Studio Routes (Task 21)", () => {
     const res = await app.inject({
       method: "POST",
       url: "/api/v1/practice/evaluate",
+      headers: { authorization: `Bearer ${token}` },
       payload: {
         challengeId: "chal_frontend_ticket_queue",
         candidateCode: `export function sortTickets(tickets) { return tickets; }`,
@@ -170,6 +179,7 @@ describe("Candidate Practice Studio Routes (Task 21)", () => {
     const res = await app.inject({
       method: "POST",
       url: "/api/v1/practice/evaluate",
+      headers: { authorization: `Bearer ${token}` },
       payload: {
         challengeId: "chal_frontend_ticket_queue",
         candidateCode: "", // empty code
@@ -186,6 +196,7 @@ describe("Candidate Practice Studio Routes (Task 21)", () => {
     const getRes = await app.inject({
       method: "GET",
       url: "/api/v1/practice/challenges/chal_multi_file_checkout_triage",
+      headers: { authorization: `Bearer ${token}` },
     });
     expect(getRes.statusCode).toBe(200);
     const { challenge } = getRes.json();
@@ -199,6 +210,7 @@ describe("Candidate Practice Studio Routes (Task 21)", () => {
     const starterValRes = await app.inject({
       method: "POST",
       url: "/api/v1/practice/validate",
+      headers: { authorization: `Bearer ${token}` },
       payload: {
         language: "typescript",
         code: "",
@@ -247,6 +259,7 @@ export function processCheckout(order: CheckoutOrder): CheckoutResult {
     const fixedValRes = await app.inject({
       method: "POST",
       url: "/api/v1/practice/validate",
+      headers: { authorization: `Bearer ${token}` },
       payload: {
         language: "typescript",
         code: "",
@@ -265,6 +278,7 @@ export function processCheckout(order: CheckoutOrder): CheckoutResult {
     const evalRes = await app.inject({
       method: "POST",
       url: "/api/v1/practice/evaluate",
+      headers: { authorization: `Bearer ${token}` },
       payload: {
         challengeId: challenge.id,
         candidateCode: fixedFiles["src/checkout.ts"],
@@ -299,5 +313,19 @@ export function processCheckout(order: CheckoutOrder): CheckoutResult {
     const evalData = evalRes.json();
     expect(evalData.feedback.executiveSummary).toContain("[Strict Exam Mode]");
     expect(evalData.feedback.compositeScore).toBeGreaterThanOrEqual(85);
+
+    // 4. Server locks flawed_junior policy on /practice/assist when challengeId is specified
+    const assistRes = await app.inject({
+      method: "POST",
+      url: `/api/v1/practice/assist?challengeId=${encodeURIComponent(challenge.id)}`,
+      headers: { authorization: `Bearer ${token}` },
+      payload: {
+        task: "debug",
+        question: "Fix the checkout pricing bug",
+        policyMode: "full_copilot",
+      },
+    });
+    expect(assistRes.statusCode).toBe(200);
+    expect(assistRes.json().limitations.join(" ")).toContain("Flawed Junior AI Mode");
   }, 20000);
 });

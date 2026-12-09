@@ -11,22 +11,15 @@ export const repositoryImportRoutes: FastifyPluginAsync<{
   const zipIngestService = new ZipIngestService();
 
   fastify.post("/repository/upload-zip", async (request, reply) => {
-    // 1. RBAC Authentication Check
-    if (authService && request.headers.authorization) {
-      try {
-        const auth = authService.parseAuthHeader(request.headers.authorization);
-        if (!["owner", "admin", "interviewer"].includes(auth.role)) {
-          return reply.status(403).send({
-            error: "FORBIDDEN",
-            message: `Role '${auth.role}' lacks permission to import repository archives`,
-          });
-        }
-      } catch (err) {
-        if (isTenantOrAuthForbiddenError(err)) {
-          return reply.status(403).send({ error: "FORBIDDEN", message: err instanceof Error ? err.message : "Forbidden" });
-        }
-        return reply.status(401).send({ error: "UNAUTHORIZED", message: "Authentication required" });
-      }
+    const auth = (request as { auth?: ReturnType<AuthService["parseAuthHeader"]> }).auth;
+    if (!auth) {
+      return reply.status(401).send({ error: "UNAUTHORIZED", message: "Authentication required" });
+    }
+    if (!["owner", "admin", "interviewer"].includes(auth.role)) {
+      return reply.status(403).send({
+        error: "FORBIDDEN",
+        message: `Role '${auth.role}' lacks permission to import repository archives`,
+      });
     }
 
     // 2. Request body validation

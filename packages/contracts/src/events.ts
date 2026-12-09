@@ -20,6 +20,7 @@ export const SessionEventTypeSchema = z.enum([
   "session_stuck_finalization_recovered",
   "session_terminated",
   "accommodation_applied",
+  "task_switched",
 ]);
 export type SessionEventType = z.infer<typeof SessionEventTypeSchema>;
 

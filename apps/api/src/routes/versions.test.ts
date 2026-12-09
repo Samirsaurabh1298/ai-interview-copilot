@@ -2,10 +2,10 @@ import { describe, it, expect, beforeEach } from "vitest";
 import { buildApp } from "../app.js";
 import type { FastifyInstance } from "fastify";
 import type { AppConfig } from "../config.js";
+import { getSeededAcmeAuth } from "../test-helpers/auth-helper.js";
 
 const testConfig: AppConfig = {
   PORT: 4001,
-  HOST: "127.0.0.1",
   NODE_ENV: "test",
   DEFAULT_AI_PROVIDER: "mock",
   JWT_SECRET: "test-secret-key-32-chars-minimum-safe-12345",
@@ -20,18 +20,13 @@ describe("Assessment Versioning Routes (Task 9)", () => {
   });
 
   it("publishes an immutable version and computes canonical SHA-256 fingerprint", async () => {
-    // 1. Fetch organization to get orgId
-    const orgRes = await app.inject({
-      method: "GET",
-      url: "/api/v1/organizations",
-    });
-    const { organizations } = JSON.parse(orgRes.body);
-    const orgId = organizations[0].id;
+    const { orgId, token } = await getSeededAcmeAuth(app);
 
     // 2. Fetch seeded template
     const tmplRes = await app.inject({
       method: "GET",
       url: `/api/v1/templates?organizationId=${orgId}`,
+      headers: { authorization: `Bearer ${token}` },
     });
     const { templates } = JSON.parse(tmplRes.body);
     const templateId = templates[0].id;
@@ -40,6 +35,7 @@ describe("Assessment Versioning Routes (Task 9)", () => {
     const publishRes = await app.inject({
       method: "POST",
       url: `/api/v1/templates/${templateId}/versions`,
+      headers: { authorization: `Bearer ${token}` },
       payload: {
         organizationId: orgId,
         templateId,
@@ -58,6 +54,7 @@ describe("Assessment Versioning Routes (Task 9)", () => {
     const verifyRes = await app.inject({
       method: "GET",
       url: `/api/v1/versions/${version.id}/verify`,
+      headers: { authorization: `Bearer ${token}` },
     });
     expect(verifyRes.statusCode).toBe(200);
     const verification = JSON.parse(verifyRes.body);
@@ -66,13 +63,12 @@ describe("Assessment Versioning Routes (Task 9)", () => {
   });
 
   it("lists published immutable versions for a template", async () => {
-    const orgRes = await app.inject({ method: "GET", url: "/api/v1/organizations" });
-    const { organizations } = JSON.parse(orgRes.body);
-    const orgId = organizations[0].id;
+    const { orgId, token } = await getSeededAcmeAuth(app);
 
     const tmplRes = await app.inject({
       method: "GET",
       url: `/api/v1/templates?organizationId=${orgId}`,
+      headers: { authorization: `Bearer ${token}` },
     });
     const { templates } = JSON.parse(tmplRes.body);
     const templateId = templates[0].id;
@@ -81,6 +77,7 @@ describe("Assessment Versioning Routes (Task 9)", () => {
     const pubRes = await app.inject({
       method: "POST",
       url: `/api/v1/templates/${templateId}/versions`,
+      headers: { authorization: `Bearer ${token}` },
       payload: {
         organizationId: orgId,
         templateId,
@@ -93,6 +90,7 @@ describe("Assessment Versioning Routes (Task 9)", () => {
     const listRes = await app.inject({
       method: "GET",
       url: `/api/v1/templates/${templateId}/versions?organizationId=${orgId}`,
+      headers: { authorization: `Bearer ${token}` },
     });
 
     expect(listRes.statusCode).toBe(200);

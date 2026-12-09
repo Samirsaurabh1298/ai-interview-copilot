@@ -1,8 +1,8 @@
 # AI Coding Assessment Platform: Technical Architecture & System Overview
 
-> **Baseline:** `HEAD = Loop 14.0.3` (Pilot RC1 Freeze, Metric Reconciliation & Staging Cutover Harness)  
+> **Baseline:** `HEAD = Loop 15.0.2` (Zero-Trust Auth Perimeter, Runner Honesty & Isolation, Challenge Security & GDPR Erasure)  
 > **Workspace Topology:** 12 Workspace Packages (`apps/*`, `packages/*`, `services/*`, `tasks/*`) + Standalone `e2e/` Harness  
-> **Automated Verification:** **344 / 344 Tests Passing** across 58 Test Files (`pnpm test`) + **1 / 1 E2E Journey Passing** (`pnpm run test:e2e`) + **20-Candidate Concurrency Drill** (`pnpm run verify:load -- --self-hosted`) • **12 / 12 `tsc --noEmit` Green**  
+> **Automated Verification:** **353 / 353 Tests Passing** across 59 Test Files (`pnpm test`) + **1 / 1 E2E Journey Passing** (`pnpm run test:e2e`) + **20-Candidate Concurrency Drill** (`pnpm run verify:load -- --self-hosted`) • **12 / 12 `tsc --noEmit` Green**  
 > **Database Schema:** **19 Drizzle ORM Tables** across 7 Versioned Migrations (`apps/api/drizzle/0000`–`0006`)  
 > **Supported Languages:** TypeScript 5.6.3, JavaScript (Node 22), Python 3.12.7, Go 1.23.2, Java 21.0.5, C++ GCC 14.2.0, Rust 1.81.0  
 > **Supported AI Providers:** Groq LPU, OpenAI, Anthropic, Google Gemini (+ deterministic `mock` provider)  
@@ -10,6 +10,8 @@
 > **Node.js Runtime Target:** Node 22 Maintenance LTS (planned upgrade target: **Node 24 LTS**)  
 > **Design Standard:** WCAG 2.2 AA Contrast & Keyboard Accessibility (Light & Dark Themes)  
 > **Staging Runbook:** [deploy/STAGING_CUTOVER_RUNBOOK.md](./deploy/STAGING_CUTOVER_RUNBOOK.md) • **Release History:** [CHANGELOG.md](./CHANGELOG.md)
+>
+> *Evaluating this platform for engineering hiring, recruiting operations, or security/compliance? Read the non-technical **[Buyer & Executive Overview (BUYER.md)](./BUYER.md)** first.*
 
 ---
 
@@ -97,7 +99,7 @@ Managed with **pnpm workspaces** and TypeScript project references across **12 w
 ```
 ai-interview-copilot/
 ├── apps/
-│   ├── api/                                  # Fastify v5 REST Backend (270 Tests / 42 Suites)
+│   ├── api/                                  # Fastify v5 REST Backend (277 Tests / 43 Suites)
 │   │   ├── drizzle/                          # 7 versioned Drizzle SQL migrations (0000 - 0006)
 │   │   └── src/
 │   │       ├── db/                           # 19-table Drizzle schema & dual PostgreSQL/PGlite engine
@@ -133,7 +135,7 @@ ai-interview-copilot/
 │   └── staging-load-drill.mjs                # 20-candidate concurrent HTTP load & invariant drill (`pnpm run verify:load`)
 ├── services/
 │   └── code-runner/                          # Isolated execution daemon, gVisor provider, ts-transpiler.ts &
-│                                             # workspace-materializer.ts (30 Tests / 3 Suites)
+│                                             # workspace-materializer.ts (32 Tests / 3 Suites)
 └── tasks/
     └── frontend-ticket-queue/                # Pilot baseline triage challenge & test suite (4 Tests)
 ```
@@ -143,15 +145,16 @@ ai-interview-copilot/
 ## 4. Core Subsystem Architecture
 
 ### 4.1 Auth & Tenancy
-- **Multi-Tenant Isolation:** Every organization receives a UUID tenant scope; all queries, mutations, sessions, evaluations, and webhooks enforce organization membership and anti-IDOR ownership validation.
-- **Role Hierarchy (RBAC):** `owner` (sole-owner protection prevents self-revocation/demotion), `admin`, `interviewer`, `reviewer`, and `candidate` (strictly scoped to their single `sessionId`).
+- **Global Default-Deny JWT Perimeter (`apps/api/src/app.ts`):** Every API route requires a valid non-revoked HMAC-SHA256 Bearer JWT via global `preHandler` except the explicit public allowlist (`GET /health`, `POST /api/v1/auth/magic-link/{request,verify}`, `POST /api/v1/auth/token`, `GET /api/v1/invitations/verify/:token`, `POST /api/v1/invitations/accept/:token`). `POST /api/v1/organizations` requires an owner/admin JWT or timing-safe `x-provisioning-secret`.
+- **Fail-Fast Secret Hygiene (`apps/api/src/config.ts`):** Outside `NODE_ENV=test`, startup blocks immediately unless `JWT_SECRET` and `CODE_RUNNER_SECRET` are explicitly configured (`>= 32` characters, rejecting known placeholder prefixes).
+- **Multi-Tenant Isolation & Role Boundaries (RBAC):** Every organization receives a UUID tenant scope; all queries, mutations, sessions, evaluations, and webhooks enforce organization membership and anti-IDOR ownership validation across `owner` (sole-owner protection prevents self-revocation/demotion), `admin`, `interviewer`, `reviewer`, and `candidate` (strictly scoped to their single `sessionId`).
 - **Passwordless Magic Link Authentication & SQL-Backed Revocation (`MagicLinkService`):**
   - `POST /api/v1/auth/magic-link/request` & `POST /api/v1/auth/magic-link/verify` issue 32-byte `crypto.randomBytes(32)` tokens stored in `magic_link_tokens` exclusively as SHA-256 hashes with atomic single-use `used_at` consumption and 15-minute TTL.
   - Anti-enumeration: request responses are uniform HTTP `200` regardless of account existence, rate-limited persistently in `auth_rate_limits` at 5 requests per 15-minute window per email (`429 RATE_LIMIT_EXCEEDED`).
-  - `debugToken` is omitted completely (`undefined`) in production and external pilot (`APP_ENV=pilot`) environments; `/api/v1/auth/token` is also gated under `APP_ENV=pilot` unless `ALLOW_DEMO_LOGIN=true`.
-  - Server-side revocation (`POST /api/v1/auth/logout`): inserts caller `jti` into `revoked_tokens` (immediate HTTP `401 TOKEN_REVOKED` for candidates and members alike via global `preHandler`) and increments `organization_members.token_version`.
-- **Candidate-to-Company & Blind Reviewer Boundaries:** `assertCompanyMember` blocks candidate bearer tokens with HTTP `403 FORBIDDEN` across all company, replay (`GET /sessions/:id/replay`), and compliance routes; blind reviewers (`reviewer`, `interviewer`) receive sanitized payloads excluding `accommodationMultiplier`, `accommodationNote`, and `accommodation_applied` telemetry.
-- **Production Auth Hardening:** Timing-safe HMAC-SHA256 JWT verification (`crypto.timingSafeEqual`). Unauthenticated dev helper `POST /api/v1/auth/persona-token` is strictly disabled when `NODE_ENV === "production"`; report exports reject URL query tokens in production; JWT tokens in `CompanyDashboard.tsx` are masked by default.
+  - `debugToken` is omitted completely (`undefined`) in production and external pilot (`APP_ENV=pilot`) environments; `/api/v1/auth/token` is strictly gated unless `ALLOW_DEMO_LOGIN === "true"` outside prod/pilot (rejecting `"false"` unambiguously with `403`).
+  - Server-side revocation (`POST /api/v1/auth/logout`): inserts caller `jti` into `revoked_tokens` (immediate HTTP `401 TOKEN_REVOKED` for candidates and members alike via global `preHandler`), increments `organization_members.token_version`, and rejects non-candidate tokens lacking `memberId`.
+- **Candidate-to-Company & Blind Reviewer Boundaries:** `assertCompanyMember` blocks candidate bearer tokens with HTTP `403 FORBIDDEN` across all company, flagship authoring, replay (`GET /sessions/:id/replay`), report (`GET /sessions/:id/report(/export)`), and compliance routes; blind reviewers (`reviewer`, `interviewer`) receive sanitized payloads excluding `accommodationMultiplier`, `accommodationNote`, and `accommodation_applied` telemetry.
+- **Production Auth Hardening:** Timing-safe HMAC-SHA256 JWT verification (`crypto.timingSafeEqual`), no `/api/v1/context/*` filesystem-indexing endpoints, report export URL `?token=` disallowed outside non-production dev/test (`400 INSECURE_QUERY_TOKEN_PROHIBITED` in production), and Magic Link workspace sign-in in `CompanyDashboard.tsx`.
 
 ### 4.2 Studio & Authoring
 - **Company Assessment Studio (`CompanyAssessmentStudio.tsx`):** Visual multi-task builder supporting field-level validation, reordering, duplication, candidate preview, and role-level settings (`title`, `targetRole`, `difficulty`, `durationMinutes`, `attemptDurationMinutes`, `submissionDeadlineDays`, `defaultAiBudgetUsd`).
@@ -159,8 +162,8 @@ ai-interview-copilot/
   1. `question_set`: `mcq_single`, `mcq_multi`, and `short_text` items with hidden answer/criteria scrubbing via `scrubTaskForCandidate`.
   2. `coding_challenge`: Single-file coding tasks with polyglot language selection, public tests (`publicTestCode`), and hidden server-only verification suites (`hiddenTestCode`).
   3. `repository_task`: Multi-file virtual project snapshots (`starterFiles` / `fileTree`), `primaryFilePath`, read-only reference locks (`isReadOnly: true` / `readOnlyFiles`), and codebase verification tests.
-- **Hardened Streaming ZIP Repository Import (`ZipIngestService`):** Zero-dependency PKZip parser (`POST /api/v1/templates/repository/upload-zip`) enforcing Zip Slip traversal rejection, absolute/Windows path blocking, Unix symlink (`0o120000`) rejection, compression-bomb caps (50:1 max ratio, 1 MB/file, 10 MB total), `.env` / `.git` / `node_modules` stripping, and automatic `isReadOnly` tagging for test/config files.
-- **Flagship Multi-File Catalog (`apps/api/src/seeds/flagship-challenges.ts`):** 5 vetted `repository_task` challenges with 3–5 files, `isReadOnly: true` contract files, public/hidden test suites, calibrated 7-dimension rubric anchors, and domain-specific `flawed_junior` traps (`flagship-frontend-ticket-queue`, `flagship-backend-checkout-pipeline`, `flagship-backend-webhook-queue`, `flagship-python-rate-limiter`, `flagship-go-worker-pool`), exposed via `GET /api/v1/templates/flagship`, `POST /api/v1/templates/flagship/:slug/clone`, and `PracticeStudio`.
+- **Hardened Streaming ZIP Repository Import (`ZipIngestService`):** Zero-dependency PKZip parser (`POST /api/v1/templates/repository/upload-zip`) enforcing Zip Slip traversal rejection, absolute/Windows path blocking, Unix symlink (`0o120000`) rejection, compression-bomb ratio detection (50:1 max ratio checked prior to size limits), workspace-aligned size bounds (`256 KB/file`, `512 KB total`, max `50` files matching `workspace-materializer.ts`), `.env` / `.git` / `node_modules` stripping, and automatic `isReadOnly` tagging for test/config files.
+- **Flagship Multi-File Catalog (`apps/api/src/seeds/flagship-challenges.ts`):** 5 vetted `repository_task` challenges with 3–5 files, `isReadOnly: true` contract files, real public/hidden test suites (including real `package pool` Go unit tests), calibrated 7-dimension rubric anchors, and domain-specific `flawed_junior` traps (`flagship-frontend-ticket-queue`, `flagship-backend-checkout-pipeline`, `flagship-backend-webhook-queue`, `flagship-python-rate-limiter`, `flagship-go-worker-pool`), exposed to company members via `GET /api/v1/templates/flagship` and `POST /api/v1/templates/flagship/:slug/clone`. Practice API endpoints strip canonical `solutionTemplate` payloads and enforce server-locked `aiPolicyMode` via `challengeId`.
 - **Cryptographic Template Versioning & Accommodated Invitations:** Publishing locks an immutable canonical SHA-256 snapshot (`POST /api/v1/templates/:templateId/versions`). Candidate invitations (`POST /api/v1/invitations`) issue 32-byte tokens with decoupled invite windows (`expiresInDays`), optional accommodations (`accommodationMultiplier`, `accommodationNote` extending server `expires_at` while remaining hidden from blind reviewers), and EU AI Act Art. 50 `disclosure_receipts`.
 
 ### 4.3 Candidate Runtime & FSM
@@ -191,7 +194,7 @@ ai-interview-copilot/
   2. `restricted_explainer`: AI answers architectural/syntax questions (`maxCompletionTokens: 900`, `reasoningEffort: "low"`); server strips generated code/diffs (`code: ""`, `codeChanges: []`).
   3. `full_copilot`: Collaborative explanations and unified diff proposals (`maxCompletionTokens: 1600`, `reasoningEffort: "medium"`) with mandatory explicit diff review (**AD #7**).
   4. `flawed_junior`: Weak-AI simulation mode enforcing `SYSTEM_FLAWED_JUNIOR_PROMPT`, **`maxCompletionTokens: 700` & `reasoningEffort: "low"`** budget guardrails for reasoning models (`$0.25` protection), and **server-side `allowedModel` locking** in `answers.ts` (blocking client `?model=` escalation) to test whether candidates critically catch shallow/buggy AI suggestions.
-- **Per-Policy Completion & Reasoning Ceilings (`resolveTaskPolicyGuardrails`):** Enforces hard per-policy `maxCompletionTokens` and `reasoningEffort` caps server-side in `answers.ts` and `ai-core` so high-verbosity reasoning traces cannot silently exhaust the `$0.25` session cap.
+- **Per-Policy Completion & Reasoning Ceilings & Server-Side `taskId` Authority (`resolveTaskPolicyGuardrails`):** Enforces hard per-policy `maxCompletionTokens` and `reasoningEffort` caps server-side in `answers.ts` and `ai-core` so high-verbosity reasoning traces cannot silently exhaust the `$0.25` session cap. Candidate AI calls verify `query.taskId` against `session.workspaceSnapshot.activeTaskId` (mutated explicitly via `POST /api/v1/sessions/:sessionId/active-task`), rejecting cross-task policy cherry-picking with `403 TASK_NOT_ACTIVE`.
 - **Dynamic Diff-Anchored Post-Fix Comprehension Defense (`DefensePromptsService`, `POST /api/v1/sessions/:sessionId/defense-prompts`):** Computes real starter-to-latest workspace file diffs alongside `ai_patch_decision` events, wraps untrusted code inside `<untrusted_code>` delimiters, runs as company overhead (zero deduction from the candidate's `$0.25` AI budget per **AD #4**), enforces a 4s timeout with deterministic diff-heuristic fallback, and seals both `defensePrompts` and `defenseResponses` into `submission_artifacts` and decision reports.
 - **Prompt Injection Defense:** Candidate code and prompts are isolated inside `<untrusted_question>` and `<untrusted_code>` delimiters.
 
@@ -202,12 +205,13 @@ ai-interview-copilot/
 - **Bounded Execution Queue & Concurrency Guard (`RunnerExecutionCoordinator`, `runner_execution_jobs`):**
   - PostgreSQL-backed `runner_execution_jobs` enforces a partial unique constraint (`uniq_runner_active_session` on active `QUEUED`/`RUNNING` per session) rejecting overlapping same-session submissions with HTTP **`429 RUN_ALREADY_IN_PROGRESS`**.
   - `BoundedSemaphore` (`RUNNER_MAX_CONCURRENT_JOBS`, `RUNNER_QUEUE_TIMEOUT_MS`) caps parallel container validations across the worker fleet and returns HTTP **`503 RUNNER_BUSY`** mapped to `TestExecutionStatus = UNAVAILABLE` under saturation, with startup recovery reclaiming stale crashed `RUNNING` leases.
-- **Full TypeScript Transpiler (`services/code-runner/src/ts-transpiler.ts`):** Uses the TypeScript compiler API to transpile virtual workspaces into ES modules prior to sandbox execution—supporting TypeScript `enum`, constructor parameter properties, and multi-file relative imports beyond raw Node 22 strip-types.
-- **Decoupled Runner Microservice (`services/code-runner` on `:4100`):**
-  - Endpoints: public `GET /health`, mutual-token authenticated (`CODE_RUNNER_SECRET`) `GET /environment` and `POST /validate`.
+- **Full TypeScript Transpiler & Isolated Test Registry (`services/code-runner/src/ts-transpiler.ts`, `runner.ts`):** Transpiles virtual workspaces into ES modules prior to execution (`enum`, parameter properties, multi-file relative imports), runs candidate/test modules inside a separate bootstrap module with non-writable `globalThis.test` and captured IPC reporting (`process.send` removed from child scope) so candidate code cannot tamper with test state or forge stdout markers, and verifies `python3` -> `python` executable availability.
+- **Decoupled Runner Microservice & OCI/gVisor Provider Wiring (`services/code-runner/src/server.ts`, `oci-gvisor.ts`):**
+  - Endpoints: public `GET /health`, mutual-token authenticated (`CODE_RUNNER_SECRET`) `GET /environment` and `POST /validate` (`executionMode`: `auto` | `oci` | `local`; `oci` fails closed with `OCI_EXECUTION_BLOCKED`).
+  - `OciGvisorExecutionProvider` executes explicit per-language commands inside `--network=none --read-only` containers (`--runtime=runsc` when present).
   - Execution worker runs with **zero DB credentials and zero AI provider keys**.
-- **Hardened Multi-File `workspace-materializer.ts`:** Validates multi-file virtual payloads (`files`, `entryTestFile`), enforcing POSIX path normalization, traversal/null-byte/drive-letter rejection, reserved harness filename protection (`runner.ts`, `__sandbox_tests__.ts`, etc.), max `50` files, and `512 KB` total workspace byte cap.
-- **Production Linux gVisor (`runsc`) & Pinned Polyglot Runtimes ([deploy/linux-runner/images/runtime-manifest.json](./deploy/linux-runner/images/runtime-manifest.json)):** Targets Ubuntu 24.04 + rootless Podman + gVisor (`runsc`, `--network=none`, `--read-only`, non-root UID `1000:1000`) with **12 adversarial gates** in `deploy/linux-runner/verify-security.sh` across **Node.js v22.11.0 LTS / TypeScript 5.6.3**, **Python 3.12.7**, **Go 1.23.2**, **OpenJDK 21.0.5**, **GCC 14.2.0 (`g++ (Debian 14.2.0-6) 14.2.0`, GNU libc 2.36)**, and **Rust 1.81.0 (`rustc 1.81.0` / `cargo 1.81.0`)**. Absent toolchains fail explicitly with `COMPILER_NOT_FOUND`.
+- **Hardened Multi-File `workspace-materializer.ts`:** Validates multi-file virtual payloads (`files`, `entryTestFile`), enforcing POSIX path normalization, traversal/null-byte/drive-letter rejection, reserved harness filename protection (`runner.ts`, `runner.mjs`, `__sandbox_tests__.{ts,js,mjs}`, etc.), max `50` files, and `512 KB` total workspace byte cap.
+- **Production Linux gVisor (`runsc`) & Honest Polyglot Execution ([deploy/linux-runner/images/runtime-manifest.json](./deploy/linux-runner/images/runtime-manifest.json)):** Targets Ubuntu 24.04 + rootless Podman + gVisor (`runsc`, `--network=none`, `--read-only`, non-root UID `1000:1000`) with **12 adversarial gates** in `deploy/linux-runner/verify-security.sh` across **Node.js v22.11.0 LTS / TypeScript 5.6.3**, **Python 3.12.7**, **Go 1.23.2**, **OpenJDK 21.0.5**, **GCC 14.2.0 (`g++ (Debian 14.2.0-6) 14.2.0`, GNU libc 2.36)**, and **Rust 1.81.0 (`rustc 1.81.0` / `cargo 1.81.0`)**. Compiled polyglot targets (`go`, `java`, `cpp`, `rust`) always execute through real compilers (`executePolyglotCompiler`, never heuristic syntax checks) and return explicit `COMPILER_NOT_FOUND` (`success: false`, `passed: false`, exit `127`) when toolchains are absent.
 - **4-State `TestExecutionStatus` Contract:** `SUCCESS`, `FAILURE`, `NOT_RUN`, and `UNAVAILABLE` (runner unreachable or saturated preserves submission artifact without dropping candidate work).
 
 ### 4.6 Telemetry & Proctoring
@@ -229,7 +233,7 @@ ai-interview-copilot/
 - **Transactional Email Delivery (`EmailDeliveryService`):** Pluggable `SmtpEmailProvider` (native TLS/STARTTLS sockets), `ResendEmailProvider`, masked `ConsoleEmailProvider`, and `TestEmailProvider`.
 - **ATS/HRIS Webhooks & AI Cost Analytics:** Organization-scoped webhook subscriptions (`POST /api/v1/webhooks/subscriptions`) signed with HMAC-SHA256 + retry backoff; real-time AI spend ledger, 30-day linear burn forecast, and anomaly detection (`/api/v1/analytics/*`).
 - **Multimodal OCR Screen Capture Ingest:** `POST /api/v1/capture/extract-question` (10 MB payload guard, multi-provider vision extraction + offline heuristic fallback across all 7 languages) and Practice presets.
-- **Candidate Data Erasure (`DELETE /api/v1/sessions/:sessionId/data`):** Authorized hard-deletion cascade across session, events, submission artifacts, and proctor incidents plus cache eviction.
+- **Candidate Data Erasure (`DELETE /api/v1/sessions/:sessionId/data`):** Authorized hard-deletion cascade across session, events, submission artifacts, proctor incidents, and `disclosure_receipts`, plus `candidate_invitations` PII redaction (`candidateEmail`, `candidateName`, `accommodationNote`) and in-memory buffer eviction.
 - **Runtime & Deployment Hygiene:** Primary B2B client runs as a React 19 Vite Web SPA (`VITE_API_BASE_URL` configurable for separate frontend hosting, with Electron restricted to optional local/dev usage); API runs on Node 22 Maintenance LTS (scheduled upgrade target: **Node 24 LTS**). See [deploy/STAGING_CUTOVER_RUNBOOK.md](./deploy/STAGING_CUTOVER_RUNBOOK.md).
 
 ---
@@ -262,7 +266,7 @@ pnpm install
 pnpm --filter ./packages/* run build
 pnpm --filter @ai-copilot/api build
 pnpm run typecheck                    # Verifies tsc --noEmit across all 12 workspace projects (12/12 green)
-pnpm test                             # Runs 344 automated Vitest tests across 58 suites (12 workspace packages)
+pnpm test                             # Runs 353 automated Vitest tests across 59 files (12 workspace packages; use --workspace-concurrency=1 on Windows)
 pnpm run test:e2e                     # Runs headless end-to-end journey suite (1/1 green)
 pnpm run verify:load -- --self-hosted # Runs 20-candidate concurrent HTTP load & invariant drill
 ```
@@ -281,14 +285,14 @@ Fastify REST API (`apps/api`, default port `4000`):
 | **Orgs** | `GET/POST /api/v1/organizations`, `GET .../organizations/:orgId`, `PATCH .../retention`, `GET/POST/PATCH/DELETE .../members` | Bearer JWT (`admin`, `owner`) | Multi-tenant orgs, retention windows & sole-owner guarded RBAC |
 | **Templates & Versions** | `GET/POST/PATCH/DELETE /api/v1/templates`, `GET .../flagship`, `POST .../flagship/:slug/clone`, `POST .../publish`, `POST .../repository/upload-zip`, `GET/POST .../versions`, `GET /api/v1/versions/:id(/verify)` | Company Member (`admin`, `owner`) | Multi-task studio CRUD, flagship seed catalog, ZIP ingest & SHA-256 locking |
 | **Invitations** | `GET/POST /api/v1/invitations`, `GET /api/v1/invitations/verify/:token`, `POST /api/v1/invitations/accept/:token`, `POST /api/v1/invitations/:id/revoke` | Company / Public Token | Accommodated invites, AI disclosure verification/receipts & session ignition |
-| **Sessions & Submission** | `GET/POST /api/v1/sessions`, `GET /api/v1/sessions/:id`, `GET .../heartbeat`, `PATCH .../workspace`, `POST .../defense-prompts`, `POST .../submit`, `GET .../submission`, `DELETE .../data` | Scoped Candidate / Company | 7-state FSM runtime, CAS autosave, dynamic defense & GDPR/DPDP erasure |
+| **Sessions & Submission** | `GET/POST /api/v1/sessions`, `GET /api/v1/sessions/:id`, `GET .../heartbeat`, `PATCH .../workspace`, `POST .../active-task`, `POST .../defense-prompts`, `POST .../submit`, `GET .../submission`, `DELETE .../data` | Scoped Candidate / Company | 7-state FSM runtime, CAS autosave, server active-task lock, dynamic defense & GDPR/DPDP erasure |
 | **Replay & Telemetry** | `POST/GET /api/v1/sessions/:id/events`, `GET .../replay`, `POST .../pause`, `POST .../resume`, `POST .../terminate`, `GET .../integrity`, `GET/POST .../incidents`, `POST .../incidents/:incId/resolve` | Candidate (ingest) / Company (`assertCompanyMember`) | Monotonic telemetry stream, 90s session replay & pause/resume audit |
 | **Compliance & Audit** | `GET /api/v1/organizations/:orgId/compliance/override-audit(/export)`, `GET .../disclosure-receipts`, `POST .../retention-sweep` | Company (`admin`, `owner` only) | Human-vs-AI override & Zero-AI parity audit, receipts & manual retention sweeps |
-| **Calibration & Reports** | `GET/POST /api/v1/sessions/:id/evaluations`, `GET .../calibration`, `GET .../scorecard/ai-draft`, `GET .../report(/export)` | Reviewer / Interviewer / Admin | Blind 7-dimension calibration & tamper-evident reports |
-| **AI & Context** | `POST /api/v1/answers/generate`, `GET /api/v1/providers`, `POST /api/v1/context/index`, `POST /api/v1/context/retrieve`, `POST /api/v1/questions/extract`, `GET /api/v1/usage(/sessions)` | Candidate / Bearer | Policy/model-locked AI copilot, AST context & budget usage |
-| **Sandbox Gate** | `GET /api/v1/code/validate/status`, `POST /api/v1/code/validate` | Candidate / Bearer | Runner gate status & gVisor/isolated test dispatch (`403` when gated) |
+| **Calibration & Reports** | `GET/POST /api/v1/sessions/:id/evaluations`, `GET .../calibration`, `GET .../scorecard/ai-draft`, `GET .../report(/export)` | Reviewer / Interviewer / Admin (`assertCompanyMember`) | Blind 7-dimension calibration & tamper-evident reports (candidates blocked with `403`) |
+| **AI & Usage** | `POST /api/v1/answers/generate`, `GET /api/v1/providers`, `POST /api/v1/questions/extract`, `GET /api/v1/usage(/sessions)` | Candidate (task-locked) / Bearer | Policy/model/task-locked AI copilot & atomic budget usage ledger |
+| **Sandbox Gate** | `GET /api/v1/code/validate/status`, `POST /api/v1/code/validate` | Bearer JWT / Candidate | Runner gate status & gVisor/isolated test dispatch (`403` when gated) |
 | **Webhooks & Analytics** | `GET/POST/DELETE /api/v1/webhooks/subscriptions`, `POST .../test`, `GET /api/v1/webhooks/logs`, `GET /api/v1/analytics/(ai-costs\|burn-rate\|anomalies)` | Company (`admin`, `owner`) | Signed ATS/HRIS webhooks & AI spend analytics |
-| **Practice & Capture** | `GET /api/v1/practice/challenges(/:id)`, `POST /api/v1/practice/evaluate`, `POST /api/v1/practice/validate`, `POST /api/v1/capture/extract-question`, `GET /api/v1/capture/sample-presets` | `Bearer JWT` / `Candidate / Bearer` (per-IP rate-limited) | Multi-file/Weak-AI practice catalog, gated sandbox practice runs & OCR challenge import |
+| **Practice & Capture** | `GET /api/v1/practice/challenges(/:id)`, `POST /api/v1/practice/assist`, `POST /api/v1/practice/evaluate`, `POST /api/v1/practice/validate`, `POST /api/v1/capture/extract-question`, `GET /api/v1/capture/sample-presets` | Bearer JWT (per-IP rate-limited) | Solution-scrubbed practice catalog, challenge-locked AI assist, sandbox runs & OCR challenge import |
 
 ---
 
@@ -311,14 +315,14 @@ Verified across all workspace packages (`pnpm test`, `pnpm run typecheck`, and `
 | `packages/contracts` | Zod schemas: FSM, multi-file sandbox, replay, compliance, defense, reports | 4 / 4 (1 File) | Pass | **PASS** |
 | `packages/ai-core` | Orchestrator routing, `flawed_junior` flagship traps & defense prompt parsing | 6 / 6 (1 File) | Pass | **PASS** |
 | `packages/context-engine` | AST extraction, secret exclusion & token packing | 3 / 3 (1 File) | Pass | **PASS** |
-| `services/code-runner` | Multi-file workspace materializer, traversal guards, OCI/gVisor probe, polyglot compilers, mutual runner auth | 30 / 30 (3 Files) | Pass | **PASS** |
+| `services/code-runner` | Multi-file workspace materializer, traversal guards, isolated IPC test registry, OCI/gVisor provider commands, honest polyglot compilers, mutual runner auth | 32 / 32 (3 Files) | Pass | **PASS** |
 | `packages/ai-provider-groq` | Groq LPU adapter, JSON repair & reasoning guardrails | 4 / 4 (1 File) | Pass | **PASS** |
 | `packages/ai-provider-openai` | OpenAI adapter & cost tracking | 3 / 3 (1 File) | Pass | **PASS** |
 | `packages/ai-provider-anthropic` | Claude adapter & tool parsing | 3 / 3 (1 File) | Pass | **PASS** |
 | `packages/ai-provider-google` | Gemini adapter & OCR extraction | 3 / 3 (1 File) | Pass | **PASS** |
 | `packages/scoring-engine` | 7-dimension rubric & dynamic N/A weight redistribution | 6 / 6 (1 File) | Pass | **PASS** |
-| `apps/api` | Auth/magic links/revocation, RBAC/IDOR, email delivery, studio/flagships/ZIP import, 7-state FSM, CAS autosave, expiry & retention sweeps, 90s replay, dynamic defense, accommodations, disclosure receipts, calibration & override audit | 270 / 270 (42 Files) | Pass | **PASS** |
+| `apps/api` | Zero-trust auth matrix, magic links/revocation, RBAC/IDOR, email delivery, studio/flagships/ZIP import, 7-state FSM, CAS autosave, `activeTaskId` binding, expiry/retention/erasure sweeps, 90s replay, dynamic defense, accommodations, disclosure receipts, calibration & override audit | 277 / 277 (43 Files) | Pass | **PASS** |
 | `apps/desktop` | React 19 B2B Web App + Optional Local Dev Electron Shell: `CandidateOnboarding`, `AssessmentWorkspace`, `PracticeStudio`, `SessionReplayPlayer`, Dynamic Defense Modal & `ComplianceAuditPanel` | 8 / 8 (4 Files) | Pass | **PASS** |
 | `e2e` | End-to-end journey (`pnpm run test:e2e`): Magic Link -> Flagship clone/publish -> Invite -> Consent -> Multi-file fix & `flawed_junior` reject -> Defense submit -> Scorecard & Replay | 1 / 1 (1 File) | — | **PASS** |
-| **Workspace Totals (`pnpm test`)** | **12 Workspace Packages Tested • 12 Typechecked Projects** | **344 / 344 (58 Files)** | **12 / 12 Green** | **100% PASS** |
-| **Full Suite Totals (+ `e2e/`)** | **Workspace Tests + End-to-End Suite (`pnpm test` + `pnpm run test:e2e`)** | **345 / 345 (59 Files)** | **12 / 12 Green** | **100% PASS** |
+| **Workspace Totals (`pnpm test`)** | **12 Workspace Packages Tested • 12 Typechecked Projects** | **353 / 353 (59 Files)** | **12 / 12 Green** | **100% PASS** |
+| **Full Suite Totals (+ `e2e/`)** | **Workspace Tests + End-to-End Suite (`pnpm test` + `pnpm run test:e2e`)** | **354 / 354 (60 Files)** | **12 / 12 Green** | **100% PASS** |

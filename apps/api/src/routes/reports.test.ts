@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { buildApp } from "../app.js";
+import { getProvisioningHeaders } from "../test-helpers/auth-helper.js";
 import type {
   Organization,
   AssessmentSession,
@@ -41,6 +42,7 @@ describe("Evidence-Linked Hiring Decision Reports Routes (Task 17)", () => {
     const orgRes = await app.inject({
       method: "POST",
       url: "/api/v1/organizations",
+      headers: getProvisioningHeaders(app),
       payload: {
         name: "Acme Reports Corp",
         ownerEmail: "owner@reports.corp",
@@ -49,15 +51,24 @@ describe("Evidence-Linked Hiring Decision Reports Routes (Task 17)", () => {
     });
     testOrg = orgRes.json().organization;
 
+    const ownerTokenRes = await app.inject({
+      method: "POST",
+      url: "/api/v1/auth/token",
+      payload: { organizationId: testOrg.id, email: "owner@reports.corp" },
+    });
+    const ownerToken = ownerTokenRes.json().token;
+
     // 2. Invite Admin & Reviewer
     await app.inject({
       method: "POST",
       url: `/api/v1/organizations/${testOrg.id}/members`,
+      headers: { authorization: `Bearer ${ownerToken}` },
       payload: { name: "Reviewer Dave", email: "dave@reports.corp", role: "reviewer" },
     });
     await app.inject({
       method: "POST",
       url: `/api/v1/organizations/${testOrg.id}/members`,
+      headers: { authorization: `Bearer ${ownerToken}` },
       payload: { name: "Admin Eve", email: "eve@reports.corp", role: "admin" },
     });
 

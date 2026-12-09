@@ -76,9 +76,13 @@ describe("LOOP 13.0.3 End-to-End Critical Journey: Recruiter -> Candidate -> Rev
     const ownerEmail = `recruiter_${Date.now()}@e2e.test`;
     const reviewerEmail = `reviewer_${Date.now()}@e2e.test`;
 
+    const provSecret = (app as unknown as { provisioningSecret?: string }).provisioningSecret || "";
     const orgRes = await fetch(`${apiBaseUrl}/organizations`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "x-provisioning-secret": provSecret,
+      },
       body: JSON.stringify({
         name: "E2E Engineering Corp",
         slug: `e2e-corp-${Date.now()}`,

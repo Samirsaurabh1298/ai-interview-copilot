@@ -67,6 +67,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
   const [selectedDifficulty, setSelectedDifficulty] = useState<PracticeDifficulty | "all">("all");
   const [selectedLanguage, setSelectedLanguage] = useState<ProgrammingLanguage | "all">("all");
   const [isLoadingChallenges, setIsLoadingChallenges] = useState(false);
+  const [catalogAuthRequired, setCatalogAuthRequired] = useState(false);
 
   // Active Workspace State
   const [code, setCode] = useState("");
@@ -267,6 +268,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
 
   const loadCatalog = async () => {
     try {
+      setCatalogAuthRequired(false);
       setIsLoadingChallenges(true);
       const trackParam = selectedTrack === "all" ? undefined : selectedTrack;
       const diffParam = selectedDifficulty === "all" ? undefined : selectedDifficulty;
@@ -274,6 +276,11 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
       const data = await ApiClient.listPracticeChallenges(trackParam, diffParam, langParam);
       setChallenges(data.challenges);
     } catch (err) {
+      if (err instanceof Error && err.message.includes("UNAUTHORIZED")) {
+        setCatalogAuthRequired(true);
+      } else if (!ApiClient.getAuthToken()) {
+        setCatalogAuthRequired(true);
+      }
       console.error("Failed to load practice catalog:", err);
     } finally {
       setIsLoadingChallenges(false);
@@ -390,18 +397,22 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
           }))
         : [];
 
-      const resp = await ApiClient.generatePracticeAnswer({
-        task: "debug",
-        question: userText,
-        code: isMultiFileChallenge && activeFilePath ? repoFiles[activeFilePath] ?? code : code,
-        language: selectedChallenge.language,
-        policyMode: aiPolicyMode,
-        context: [
-          { content: selectedChallenge.description, source: "user" },
-          ...multiFileContext,
-        ],
-        responseStyle: "concise",
-      });
+      const resp = await ApiClient.generatePracticeAnswer(
+        {
+          task: "debug",
+          question: userText,
+          code: isMultiFileChallenge && activeFilePath ? repoFiles[activeFilePath] ?? code : code,
+          language: selectedChallenge.language,
+          policyMode: aiPolicyMode,
+          context: [
+            { content: selectedChallenge.description, source: "user" },
+            ...multiFileContext,
+          ],
+          responseStyle: "concise",
+        },
+        undefined,
+        selectedChallenge.id
+      );
 
       const queryCost = resp.usage?.estimatedCostUsd || 0.025;
       setConsumedBudgetUsd((prev) => Math.min(simulatedBudgetUsd, prev + queryCost));
@@ -1010,6 +1021,26 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
               <div className="p-12 text-center text-xs text-slate-400 flex items-center justify-center gap-2">
                 <RefreshCw className="w-4 h-4 animate-spin text-indigo-600" />
                 <span>Loading practice challenges...</span>
+              </div>
+            ) : catalogAuthRequired ? (
+              <div className="p-10 text-center rounded-2xl border border-indigo-200 dark:border-indigo-900/50 bg-indigo-50/50 dark:bg-indigo-950/20 space-y-3">
+                <div className="inline-flex items-center gap-2 text-xs font-semibold text-indigo-700 dark:text-indigo-300">
+                  <Lock className="w-4 h-4" />
+                  <span>Workspace Sign-In Required for Practice Copilot</span>
+                </div>
+                <p className="text-xs text-slate-500 dark:text-gray-400 max-w-md mx-auto">
+                  Practice Studio routes are protected by JWT authentication. Sign in via the Company Workspace or open an assessment invite link.
+                </p>
+                {onExit && (
+                  <button
+                    type="button"
+                    onClick={onExit}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 px-4 py-2 text-xs font-bold text-white cursor-pointer"
+                  >
+                    <span>Go to Sign-In</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                )}
               </div>
             ) : challenges.length === 0 ? (
               <div className="p-12 text-center rounded-2xl border border-dashed border-slate-300 dark:border-gray-800 text-xs text-slate-400">

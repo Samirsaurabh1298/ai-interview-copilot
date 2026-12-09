@@ -6,6 +6,7 @@ import { loadConfig } from "../config.js";
 import { getDb, verifyProductionSchema } from "../db/connection.js";
 import { runnerExecutionJobs } from "../db/schema.js";
 import { RunnerExecutionCoordinator } from "../services/runner-coordinator.js";
+import { getProvisioningHeaders } from "../test-helpers/auth-helper.js";
 
 describe("LOOP 12.0.3: Security, IDOR, Revocation & DB Audit Hardening", () => {
   let app: FastifyInstance;
@@ -25,6 +26,7 @@ describe("LOOP 12.0.3: Security, IDOR, Revocation & DB Audit Hardening", () => {
     const orgRes = await app.inject({
       method: "POST",
       url: "/api/v1/organizations",
+      headers: getProvisioningHeaders(app),
       payload: {
         name: "Loop 12.3 Hardening Org",
         slug: "hardening-123-" + Date.now(),

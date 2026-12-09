@@ -18,6 +18,14 @@ export const extractionRoutes: FastifyPluginAsync<{
   const { anthropicProvider, googleProvider, openaiProvider } = opts;
 
   fastify.post("/extract", async (request, reply) => {
+    const auth = (request as { auth?: { role?: string } }).auth;
+    if (!auth || !["owner", "admin", "interviewer"].includes(auth.role || "")) {
+      return reply.status(403).send({
+        error: "FORBIDDEN",
+        message: "Only authorized company team members may extract assessment questions.",
+      });
+    }
+
     const parseResult = QuestionExtractionRequestSchema.safeParse(request.body);
     if (!parseResult.success) {
       return reply.status(400).send({

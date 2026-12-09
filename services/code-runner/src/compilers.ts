@@ -8,6 +8,12 @@ import type {
   SingleTestResult,
   LanguageRuntimeProfile,
 } from "@ai-copilot/contracts";
+import {
+  materializeWorkspaceFiles,
+  resolveSafeTestFilePath,
+  validateAndNormalizeRelativePath,
+  WorkspaceValidationError,
+} from "./workspace-materializer.js";
 
 export function executePolyglotCompiler(
   request: CodeValidationRequest,
@@ -48,6 +54,94 @@ export function executePolyglotCompiler(
 }
 
 // 1. Go Compiler Runner (go test)
+export function prepareGoWorkspace(
+  tmpDir: string,
+  request: CodeValidationRequest
+): CodeValidationResponse | null {
+  const startTime = Date.now();
+  const hasFiles = Boolean(request.files && Object.keys(request.files).length > 0);
+  if (hasFiles && request.files) {
+    try {
+      materializeWorkspaceFiles(tmpDir, request.files);
+    } catch (err: unknown) {
+      if (err instanceof WorkspaceValidationError) {
+        return {
+          success: false,
+          passed: false,
+          exitCode: 1,
+          stdout: "",
+          stderr: err.message,
+          durationMs: Date.now() - startTime,
+          tests: [],
+          sandboxed: true,
+          error: err.message,
+        };
+      }
+      throw err;
+    }
+  }
+
+  if (!fs.existsSync(path.join(tmpDir, "go.mod"))) {
+    fs.writeFileSync(
+      path.join(tmpDir, "go.mod"),
+      "module solution\n\ngo 1.23\n",
+      "utf8"
+    );
+  }
+
+  if (!hasFiles && request.code) {
+    fs.writeFileSync(path.join(tmpDir, "solution.go"), request.code, "utf8");
+  }
+
+  if (request.entryTestFile) {
+    try {
+      const normalized = validateAndNormalizeRelativePath(request.entryTestFile, {
+        allowReservedTestFile: true,
+      });
+      const testAbs = resolveSafeTestFilePath(tmpDir, normalized);
+      fs.writeFileSync(testAbs, request.testCode, "utf8");
+    } catch (err: unknown) {
+      if (err instanceof WorkspaceValidationError) {
+        return {
+          success: false,
+          passed: false,
+          exitCode: 1,
+          stdout: "",
+          stderr: err.message,
+          durationMs: Date.now() - startTime,
+          tests: [],
+          sandboxed: true,
+          error: err.message,
+        };
+      }
+      throw err;
+    }
+  } else if (request.testCode.trim()) {
+    fs.writeFileSync(path.join(tmpDir, "solution_test.go"), request.testCode, "utf8");
+  }
+
+  return null;
+}
+
+export function parseGoTestOutput(stdout: string): SingleTestResult[] {
+  const tests: SingleTestResult[] = [];
+  for (const line of stdout.split("\n")) {
+    const match = line.match(/^--- (PASS|FAIL):\s+(\S+)\s+\(([\d.]+)s\)/);
+    if (match && match[1] && match[2] && match[3]) {
+      const passed = match[1] === "PASS";
+      const name = match[2];
+      const dur = Math.round(parseFloat(match[3]) * 1000);
+      tests.push({
+        name,
+        passed,
+        durationMs: dur,
+        ...(passed ? {} : { error: "Test assertion failed" }),
+      });
+    }
+  }
+  return tests;
+}
+
 function executeGoCompiler(
   request: CodeValidationRequest,
   profile: LanguageRuntimeProfile,
@@ -70,19 +164,13 @@ function executeGoCompiler(
     };
   }
 
-  // Create go.mod
-  fs.writeFileSync(
-    path.join(tmpDir, "go.mod"),
-    "module solution\n\ngo 1.23\n",
-    "utf8"
-  );
+  const prepError = prepareGoWorkspace(tmpDir, request);
+  if (prepError) {
+    return prepError;
+  }
 
-  // Write solution and test files
-  fs.writeFileSync(path.join(tmpDir, "solution.go"), request.code, "utf8");
-  fs.writeFileSync(path.join(tmpDir, "solution_test.go"), request.testCode, "utf8");
-
-  // Run go test -v with network disabled (GOPROXY=off)
-  const run = spawnSync("go", ["test", "-v", "."], {
+  // Run go test -v ./... with network disabled (GOPROXY=off)
+  const run = spawnSync("go", ["test", "-v", "./..."], {
     cwd: tmpDir,
     timeout: profile.compilationTimeoutMs + profile.executionTimeoutMs,
     encoding: "utf8",
@@ -100,18 +188,7 @@ function executeGoCompiler(
   const stdout = run.stdout || "";
   const stderr = run.stderr || "";
 
-  const tests: SingleTestResult[] = [];
-  const testLines = stdout.split("\n");
-  for (const line of testLines) {
-    const match = line.match(/^--- (PASS|FAIL):\s+(\S+)\s+\(([\d.]+)s\)/);
-    if (match && match[1] && match[2] && match[3]) {
-      const passed = match[1] === "PASS";
-      const name = match[2];
-      const dur = Math.round(parseFloat(match[3]) * 1000);
-      tests.push({ name, passed, durationMs: dur, error: passed ? undefined : "Test assertion failed" });
-    }
-  }
-
+  const tests = parseGoTestOutput(stdout);
   const passed = run.status === 0 && (tests.length === 0 || tests.every((t) => t.passed));
 
   return {
@@ -334,7 +411,7 @@ function executeRustCompiler(
   };
 }
 
-function checkBinaryExists(binary: string): boolean {
+export function checkBinaryExists(binary: string): boolean {
   try {
     const cmd = process.platform === "win32" ? "where" : "which";
     const check = spawnSync(cmd, [binary], {
@@ -346,5 +423,24 @@ function checkBinaryExists(binary: string): boolean {
   } catch {
     return false;
   }
+}
+
+export function detectPythonBinary(): string | null {
+  for (const candidate of ["python3", "python"]) {
+    try {
+      const check = spawnSync(candidate, ["--version"], {
+        windowsHide: true,
+        timeout: 2000,
+        encoding: "utf8",
+      });
+      const combined = `${check.stdout || ""}${check.stderr || ""}`;
+      if (check.status === 0 && /python\s+\d/i.test(combined)) {
+        return candidate;
+      }
+    } catch {
+      // Try next candidate
+    }
+  }
+  return null;
 }
 

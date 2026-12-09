@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach } from "vitest";
 import { buildApp } from "../app.js";
 import type { FastifyInstance } from "fastify";
 import type { AppConfig } from "../config.js";
+import { getSeededAcmeAuth } from "../test-helpers/auth-helper.js";
 
 const testConfig: AppConfig = {
   PORT: 4003,
@@ -20,13 +21,12 @@ describe("Assessment Session Lifecycle & Expiration Routes (Task 11)", () => {
   });
 
   it("creates an assessment session with server-calculated expiration time", async () => {
-    const orgRes = await app.inject({ method: "GET", url: "/api/v1/organizations" });
-    const { organizations } = JSON.parse(orgRes.body);
-    const orgId = organizations[0].id;
+    const { orgId, token } = await getSeededAcmeAuth(app);
 
     const tmplRes = await app.inject({
       method: "GET",
       url: `/api/v1/templates?organizationId=${orgId}`,
+      headers: { authorization: `Bearer ${token}` },
     });
     const { templates } = JSON.parse(tmplRes.body);
     const templateId = templates[0].id;
@@ -34,6 +34,7 @@ describe("Assessment Session Lifecycle & Expiration Routes (Task 11)", () => {
     const sessionRes = await app.inject({
       method: "POST",
       url: "/api/v1/sessions",
+      headers: { authorization: `Bearer ${token}` },
       payload: {
         organizationId: orgId,
         templateId,
@@ -58,13 +59,12 @@ describe("Assessment Session Lifecycle & Expiration Routes (Task 11)", () => {
   });
 
   it("provides live heartbeat telemetry with remaining seconds and budget warnings", async () => {
-    const orgRes = await app.inject({ method: "GET", url: "/api/v1/organizations" });
-    const { organizations } = JSON.parse(orgRes.body);
-    const orgId = organizations[0].id;
+    const { orgId, token } = await getSeededAcmeAuth(app);
 
     const tmplRes = await app.inject({
       method: "GET",
       url: `/api/v1/templates?organizationId=${orgId}`,
+      headers: { authorization: `Bearer ${token}` },
     });
     const { templates } = JSON.parse(tmplRes.body);
     const templateId = templates[0].id;
@@ -72,6 +72,7 @@ describe("Assessment Session Lifecycle & Expiration Routes (Task 11)", () => {
     const sessionRes = await app.inject({
       method: "POST",
       url: "/api/v1/sessions",
+      headers: { authorization: `Bearer ${token}` },
       payload: {
         organizationId: orgId,
         templateId,
@@ -85,6 +86,7 @@ describe("Assessment Session Lifecycle & Expiration Routes (Task 11)", () => {
     const hbRes = await app.inject({
       method: "GET",
       url: `/api/v1/sessions/${session.id}/heartbeat`,
+      headers: { authorization: `Bearer ${token}` },
     });
 
     expect(hbRes.statusCode).toBe(200);
@@ -99,13 +101,12 @@ describe("Assessment Session Lifecycle & Expiration Routes (Task 11)", () => {
   });
 
   it("persists workspace autosaves and captures test results", async () => {
-    const orgRes = await app.inject({ method: "GET", url: "/api/v1/organizations" });
-    const { organizations } = JSON.parse(orgRes.body);
-    const orgId = organizations[0].id;
+    const { orgId, token } = await getSeededAcmeAuth(app);
 
     const tmplRes = await app.inject({
       method: "GET",
       url: `/api/v1/templates?organizationId=${orgId}`,
+      headers: { authorization: `Bearer ${token}` },
     });
     const { templates } = JSON.parse(tmplRes.body);
     const templateId = templates[0].id;
@@ -113,6 +114,7 @@ describe("Assessment Session Lifecycle & Expiration Routes (Task 11)", () => {
     const sessionRes = await app.inject({
       method: "POST",
       url: "/api/v1/sessions",
+      headers: { authorization: `Bearer ${token}` },
       payload: {
         organizationId: orgId,
         templateId,
@@ -126,6 +128,7 @@ describe("Assessment Session Lifecycle & Expiration Routes (Task 11)", () => {
     const patchRes = await app.inject({
       method: "PATCH",
       url: `/api/v1/sessions/${session.id}/workspace`,
+      headers: { authorization: `Bearer ${token}` },
       payload: {
         code: newCode,
         baseRevision: 0,
@@ -143,6 +146,7 @@ describe("Assessment Session Lifecycle & Expiration Routes (Task 11)", () => {
     const getRes = await app.inject({
       method: "GET",
       url: `/api/v1/sessions/${session.id}`,
+      headers: { authorization: `Bearer ${token}` },
     });
     const updatedSession = JSON.parse(getRes.body);
     expect(updatedSession.workspaceSnapshot.currentCode).toBe(newCode);
@@ -151,13 +155,12 @@ describe("Assessment Session Lifecycle & Expiration Routes (Task 11)", () => {
   });
 
   it("submits candidate solution and marks session as submitted", async () => {
-    const orgRes = await app.inject({ method: "GET", url: "/api/v1/organizations" });
-    const { organizations } = JSON.parse(orgRes.body);
-    const orgId = organizations[0].id;
+    const { orgId, token } = await getSeededAcmeAuth(app);
 
     const tmplRes = await app.inject({
       method: "GET",
       url: `/api/v1/templates?organizationId=${orgId}`,
+      headers: { authorization: `Bearer ${token}` },
     });
     const { templates } = JSON.parse(tmplRes.body);
     const templateId = templates[0].id;
@@ -165,6 +168,7 @@ describe("Assessment Session Lifecycle & Expiration Routes (Task 11)", () => {
     const sessionRes = await app.inject({
       method: "POST",
       url: "/api/v1/sessions",
+      headers: { authorization: `Bearer ${token}` },
       payload: {
         organizationId: orgId,
         templateId,
@@ -177,6 +181,7 @@ describe("Assessment Session Lifecycle & Expiration Routes (Task 11)", () => {
     const submitRes = await app.inject({
       method: "POST",
       url: `/api/v1/sessions/${session.id}/submit`,
+      headers: { authorization: `Bearer ${token}` },
       payload: {
         finalCode: "export const finalImplementation = true;",
         explanation: "Refactored ticket priority sorting with strict immutability checks.",
@@ -192,19 +197,19 @@ describe("Assessment Session Lifecycle & Expiration Routes (Task 11)", () => {
     const blockedPatch = await app.inject({
       method: "PATCH",
       url: `/api/v1/sessions/${session.id}/workspace`,
+      headers: { authorization: `Bearer ${token}` },
       payload: { code: "trying to modify after submit", baseRevision: 0, clientMutationId: "mut_post_submit" },
     });
     expect(blockedPatch.statusCode).toBe(409);
   });
 
   it("enforces emergency termination by interviewer", async () => {
-    const orgRes = await app.inject({ method: "GET", url: "/api/v1/organizations" });
-    const { organizations } = JSON.parse(orgRes.body);
-    const orgId = organizations[0].id;
+    const { orgId, token } = await getSeededAcmeAuth(app);
 
     const tmplRes = await app.inject({
       method: "GET",
       url: `/api/v1/templates?organizationId=${orgId}`,
+      headers: { authorization: `Bearer ${token}` },
     });
     const { templates } = JSON.parse(tmplRes.body);
     const templateId = templates[0].id;
@@ -212,6 +217,7 @@ describe("Assessment Session Lifecycle & Expiration Routes (Task 11)", () => {
     const sessionRes = await app.inject({
       method: "POST",
       url: "/api/v1/sessions",
+      headers: { authorization: `Bearer ${token}` },
       payload: {
         organizationId: orgId,
         templateId,
@@ -224,6 +230,7 @@ describe("Assessment Session Lifecycle & Expiration Routes (Task 11)", () => {
     const termRes = await app.inject({
       method: "POST",
       url: `/api/v1/sessions/${session.id}/terminate`,
+      headers: { authorization: `Bearer ${token}` },
       payload: { reason: "Security violation detected in code execution" },
     });
 

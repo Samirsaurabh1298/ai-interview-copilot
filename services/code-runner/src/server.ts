@@ -1,7 +1,10 @@
 import crypto from "node:crypto";
 import fastify, { FastifyRequest, FastifyReply } from "fastify";
 import cors from "@fastify/cors";
-import { CodeValidationRequestSchema } from "@ai-copilot/contracts";
+import {
+  CodeValidationRequestSchema,
+  LANGUAGE_RUNTIME_PROFILES,
+} from "@ai-copilot/contracts";
 import { executeCodeInSandbox } from "./runner.js";
 import { OciGvisorExecutionProvider } from "./providers/oci-gvisor.js";
 import { BoundedSemaphore, RunnerBusyError } from "./semaphore.js";
@@ -11,10 +14,20 @@ export interface RunnerServerOptions {
   allowUnauthenticated?: boolean | undefined;
   maxConcurrentJobs?: number | undefined;
   queueTimeoutMs?: number | undefined;
+  executionMode?: "auto" | "oci" | "local" | undefined;
+  allowLocalFallback?: boolean | undefined;
+  ociProvider?: OciGvisorExecutionProvider | undefined;
 }
 
 export async function buildRunnerServer(options?: RunnerServerOptions) {
-  const ociProvider = new OciGvisorExecutionProvider();
+  const ociProvider = options?.ociProvider ?? new OciGvisorExecutionProvider();
+  const executionMode =
+    options?.executionMode ??
+    ((process.env.RUNNER_EXECUTION_MODE as "auto" | "oci" | "local" | undefined) || "auto");
+  const allowLocalFallback =
+    options?.allowLocalFallback ??
+    (process.env.ALLOW_LOCAL_SANDBOX_FALLBACK === "true" ||
+      process.env.NODE_ENV === "test");
   const maxConcurrentJobs =
     options?.maxConcurrentJobs ??
     Math.max(1, parseInt(process.env.RUNNER_MAX_CONCURRENT_JOBS || "8", 10) || 8);
@@ -96,7 +109,34 @@ export async function buildRunnerServer(options?: RunnerServerOptions) {
     try {
       const release = await semaphore.acquire(queueTimeoutMs);
       try {
-        const result = await executeCodeInSandbox(parseResult.data);
+        const lang = (parseResult.data.language || "typescript").toLowerCase().trim();
+        const profile =
+          LANGUAGE_RUNTIME_PROFILES[lang as keyof typeof LANGUAGE_RUNTIME_PROFILES] ??
+          LANGUAGE_RUNTIME_PROFILES.typescript;
+
+        let result;
+        if (executionMode === "oci") {
+          result = await ociProvider.execute(parseResult.data, profile);
+        } else if (executionMode === "local") {
+          result = await executeCodeInSandbox(parseResult.data);
+        } else if (await ociProvider.isAvailable()) {
+          result = await ociProvider.execute(parseResult.data, profile);
+        } else if (allowLocalFallback) {
+          result = await executeCodeInSandbox(parseResult.data);
+        } else {
+          const envInfo = await ociProvider.getEnvironmentInfo();
+          result = {
+            success: false,
+            passed: false,
+            exitCode: 126,
+            stdout: "",
+            stderr: `OCI_EXECUTION_BLOCKED: ${envInfo.blockReason || "Container sandbox (Podman/Docker + runsc) is unavailable and local fallback is disabled."}`,
+            durationMs: 0,
+            tests: [],
+            sandboxed: true,
+            error: envInfo.blockReason || "OCI_EXECUTION_BLOCKED",
+          };
+        }
         return reply.status(200).send(result);
       } finally {
         release();

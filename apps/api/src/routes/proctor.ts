@@ -4,15 +4,12 @@ import type { AuthService } from "../services/auth.js";
 import type { AssessmentSessionService } from "../services/session.js";
 import {
   CreateProctorIncidentRequestSchema,
-  IntegrityIncident,
+  type AuthUserContext,
 } from "@ai-copilot/contracts";
+import { SessionNotFoundError } from "../services/session.js";
 import {
-  SessionNotFoundError,
-  SessionInvalidStateError,
-} from "../services/session.js";
-import {
-  TenantAccessDeniedError,
   AuthorizationError,
+  isTenantOrAuthForbiddenError,
 } from "../services/auth.js";
 
 export interface ProctorRoutesOptions {
@@ -27,50 +24,60 @@ export const proctorRoutes: FastifyPluginAsync<ProctorRoutesOptions> = async (
 ) => {
   const { integrityService, sessionService, authService } = options;
 
-  function assertInterviewerAuth(authHeader?: string, targetOrgId?: string) {
-    if (!authService || !authHeader) return { role: "interviewer", organizationId: targetOrgId || "" };
-    const auth = authService.parseAuthHeader(authHeader);
-    if (targetOrgId) {
+  function assertCompanyProctorAuth(
+    request: { auth?: AuthUserContext },
+    targetOrgId: string,
+    writeRequired: boolean
+  ): AuthUserContext {
+    const auth = request.auth;
+    if (!auth) {
+      throw new Error("UNAUTHORIZED");
+    }
+    if (authService) {
+      authService.assertCompanyMember(auth);
       authService.assertTenantAccess(auth, targetOrgId);
     }
-    if (!["owner", "admin", "interviewer"].includes(auth.role)) {
+    if (writeRequired && !["owner", "admin", "interviewer"].includes(auth.role)) {
       throw new AuthorizationError(`Role '${auth.role}' is not authorized for proctor actions`);
     }
     return auth;
   }
 
-  // 1. GET /api/v1/sessions/:sessionId/integrity — Live Integrity Risk Score & Metrics
+  // 1. GET /api/v1/sessions/:sessionId/integrity — Live Integrity Telemetry
   fastify.get("/:sessionId/integrity", async (request, reply) => {
     const { sessionId } = request.params as { sessionId: string };
 
     try {
       const session = sessionService.getSession(sessionId);
-
-      if (authService && request.headers.authorization) {
-        const auth = authService.parseAuthHeader(request.headers.authorization);
-        authService.assertTenantAccess(auth, session.organizationId);
-      }
+      assertCompanyProctorAuth(request as { auth?: AuthUserContext }, session.organizationId, false);
 
       const report = await integrityService.getIntegrityReport(sessionId);
       return reply.status(200).send(report);
     } catch (err: unknown) {
+      if (err instanceof Error && err.message === "UNAUTHORIZED") {
+        return reply.status(401).send({ error: "UNAUTHORIZED", message: "Authentication required" });
+      }
       if (err instanceof SessionNotFoundError) {
         return reply.status(404).send({ error: "SESSION_NOT_FOUND", message: err.message });
       }
-      if (err instanceof TenantAccessDeniedError || err instanceof AuthorizationError) {
-        return reply.status(403).send({ error: "FORBIDDEN", message: err.message });
+      if (isTenantOrAuthForbiddenError(err)) {
+        return reply.status(403).send({ error: "FORBIDDEN", message: err instanceof Error ? err.message : "Forbidden" });
       }
       throw err;
     }
   });
 
-  // 2. POST /api/v1/sessions/:sessionId/incidents — Log Proctor Incident / Integrity Flag
+  // 2. POST /api/v1/sessions/:sessionId/incidents — Log Proctor Incident
   fastify.post("/:sessionId/incidents", async (request, reply) => {
     const { sessionId } = request.params as { sessionId: string };
 
     try {
       const session = sessionService.getSession(sessionId);
-      const auth = assertInterviewerAuth(request.headers.authorization, session.organizationId);
+      const auth = assertCompanyProctorAuth(
+        request as { auth?: AuthUserContext },
+        session.organizationId,
+        true
+      );
 
       const parsed = CreateProctorIncidentRequestSchema.safeParse(request.body);
       if (!parsed.success) {
@@ -83,16 +90,19 @@ export const proctorRoutes: FastifyPluginAsync<ProctorRoutesOptions> = async (
       const incident = await integrityService.logIncident(
         sessionId,
         parsed.data,
-        (auth as any).email || "Staff Proctor"
+        auth.email || "Staff Proctor"
       );
 
       return reply.status(201).send(incident);
     } catch (err: unknown) {
+      if (err instanceof Error && err.message === "UNAUTHORIZED") {
+        return reply.status(401).send({ error: "UNAUTHORIZED", message: "Authentication required" });
+      }
       if (err instanceof SessionNotFoundError) {
         return reply.status(404).send({ error: "SESSION_NOT_FOUND", message: err.message });
       }
-      if (err instanceof TenantAccessDeniedError || err instanceof AuthorizationError) {
-        return reply.status(403).send({ error: "FORBIDDEN", message: err.message });
+      if (isTenantOrAuthForbiddenError(err)) {
+        return reply.status(403).send({ error: "FORBIDDEN", message: err instanceof Error ? err.message : "Forbidden" });
       }
       throw err;
     }
@@ -104,20 +114,19 @@ export const proctorRoutes: FastifyPluginAsync<ProctorRoutesOptions> = async (
 
     try {
       const session = sessionService.getSession(sessionId);
-
-      if (authService && request.headers.authorization) {
-        const auth = authService.parseAuthHeader(request.headers.authorization);
-        authService.assertTenantAccess(auth, session.organizationId);
-      }
+      assertCompanyProctorAuth(request as { auth?: AuthUserContext }, session.organizationId, false);
 
       const incidents = await integrityService.listIncidents(sessionId);
       return reply.status(200).send({ incidents, total: incidents.length });
     } catch (err: unknown) {
+      if (err instanceof Error && err.message === "UNAUTHORIZED") {
+        return reply.status(401).send({ error: "UNAUTHORIZED", message: "Authentication required" });
+      }
       if (err instanceof SessionNotFoundError) {
         return reply.status(404).send({ error: "SESSION_NOT_FOUND", message: err.message });
       }
-      if (err instanceof TenantAccessDeniedError || err instanceof AuthorizationError) {
-        return reply.status(403).send({ error: "FORBIDDEN", message: err.message });
+      if (isTenantOrAuthForbiddenError(err)) {
+        return reply.status(403).send({ error: "FORBIDDEN", message: err instanceof Error ? err.message : "Forbidden" });
       }
       throw err;
     }
@@ -132,7 +141,7 @@ export const proctorRoutes: FastifyPluginAsync<ProctorRoutesOptions> = async (
 
     try {
       const session = sessionService.getSession(sessionId);
-      assertInterviewerAuth(request.headers.authorization, session.organizationId);
+      assertCompanyProctorAuth(request as { auth?: AuthUserContext }, session.organizationId, true);
 
       const resolved = await integrityService.resolveIncident(incidentId);
       if (!resolved) {
@@ -144,11 +153,14 @@ export const proctorRoutes: FastifyPluginAsync<ProctorRoutesOptions> = async (
 
       return reply.status(200).send(resolved);
     } catch (err: unknown) {
+      if (err instanceof Error && err.message === "UNAUTHORIZED") {
+        return reply.status(401).send({ error: "UNAUTHORIZED", message: "Authentication required" });
+      }
       if (err instanceof SessionNotFoundError) {
         return reply.status(404).send({ error: "SESSION_NOT_FOUND", message: err.message });
       }
-      if (err instanceof TenantAccessDeniedError || err instanceof AuthorizationError) {
-        return reply.status(403).send({ error: "FORBIDDEN", message: err.message });
+      if (isTenantOrAuthForbiddenError(err)) {
+        return reply.status(403).send({ error: "FORBIDDEN", message: err instanceof Error ? err.message : "Forbidden" });
       }
       throw err;
     }

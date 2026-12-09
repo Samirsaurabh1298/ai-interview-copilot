@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { buildApp } from "../app.js";
 import { loadConfig } from "../config.js";
+import { getProvisioningHeaders } from "../test-helpers/auth-helper.js";
 
 describe("LOOP 11.0.2: Weak-AI Copilot Policy & Diff-Anchored Post-Fix Defense", () => {
   let app: FastifyInstance;
@@ -23,6 +24,7 @@ describe("LOOP 11.0.2: Weak-AI Copilot Policy & Diff-Anchored Post-Fix Defense",
     const orgRes = await app.inject({
       method: "POST",
       url: "/api/v1/organizations",
+      headers: getProvisioningHeaders(app),
       payload: {
         name: "Code Comprehension Labs",
         slug: "comprehension-labs-" + Date.now(),
@@ -186,6 +188,25 @@ test("prioritizes P0 immutably", () => {
     expect(weakAiBody.model).toBe("gpt-4o-mini");
     expect(weakAiBody.confidence).toBeLessThan(0.75);
     expect(weakAiBody.limitations.join(" ")).toContain("Flawed Junior AI Mode");
+
+    // 3b. Candidate cannot bypass active taskId by spoofing ?taskId=task_code_explainer prematurely
+    const spoofingRes = await app.inject({
+      method: "POST",
+      url: `/api/v1/answers/generate?sessionId=${sessionId}&taskId=task_code_explainer`,
+      headers: { authorization: `Bearer ${candidateToken}` },
+      payload: { task: "debug", question: "Spoof task?" },
+    });
+    expect(spoofingRes.statusCode).toBe(403);
+    expect(JSON.parse(spoofingRes.body).error).toBe("TASK_NOT_ACTIVE");
+
+    // Activate task_code_explainer cleanly on the server
+    const switchRes = await app.inject({
+      method: "POST",
+      url: `/api/v1/sessions/${sessionId}/active-task`,
+      headers: { authorization: `Bearer ${candidateToken}` },
+      payload: { taskId: "task_code_explainer" },
+    });
+    expect(switchRes.statusCode).toBe(200);
 
     // 4. Restricted Explainer strips code & codeChanges server-side
     const explainerRes = await app.inject({

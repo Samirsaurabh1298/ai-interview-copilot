@@ -70,20 +70,20 @@ export const invitationsRoutes: FastifyPluginAsync<{
     }
 
     try {
-      let memberId: string | undefined;
-
-      // Optional RBAC verification if Authorization header is present
-      if (authService && request.headers.authorization) {
-        const auth = authService.parseAuthHeader(request.headers.authorization);
-        authService.assertTenantAccess(auth, parse.data.organizationId);
-        if (!["owner", "admin", "interviewer"].includes(auth.role)) {
-          return reply.status(403).send({
-            error: "FORBIDDEN",
-            message: `Role '${auth.role}' is not authorized to issue candidate invitations`,
-          });
-        }
-        memberId = auth.memberId;
+      const auth = (request as { auth?: ReturnType<AuthService["parseAuthHeader"]> }).auth;
+      if (!auth) {
+        return reply.status(401).send({ error: "UNAUTHORIZED", message: "Authentication required" });
       }
+      if (authService) {
+        authService.assertTenantAccess(auth, parse.data.organizationId);
+      }
+      if (!["owner", "admin", "interviewer"].includes(auth.role)) {
+        return reply.status(403).send({
+          error: "FORBIDDEN",
+          message: `Role '${auth.role}' is not authorized to issue candidate invitations`,
+        });
+      }
+      const memberId = auth.memberId;
 
       const invitation = invitationService.createInvitation(parse.data, memberId);
       return reply.status(201).send(invitation);
@@ -97,46 +97,31 @@ export const invitationsRoutes: FastifyPluginAsync<{
     }
   });
 
-  // 2. List Organization Invitations (Tenant Guarded)
+  // 2. List Organization Invitations (Tenant & Company Member Guarded)
   fastify.get("/", async (request, reply) => {
-    const query = request.query as { organizationId?: string };
-    let orgId = query?.organizationId;
-
-    if (authService && request.headers.authorization) {
-      try {
-        const auth = authService.parseAuthHeader(request.headers.authorization);
-        authService.assertCompanyMember(auth);
-        if (orgId) {
-          authService.assertTenantAccess(auth, orgId);
-        } else {
-          orgId = auth.organizationId;
-        }
-      } catch (err: unknown) {
-        if (isTenantOrAuthForbiddenError(err)) {
-          const message = err instanceof Error ? err.message : "Forbidden";
-          return reply.status(403).send({ error: "FORBIDDEN", message });
-        }
-        return reply.status(401).send({ error: "UNAUTHORIZED", message: "Authentication failed" });
-      }
+    const auth = (request as { auth?: ReturnType<AuthService["parseAuthHeader"]> }).auth;
+    if (!auth) {
+      return reply.status(401).send({ error: "UNAUTHORIZED", message: "Authentication required" });
     }
+    const query = request.query as { organizationId?: string };
+    const orgId = query?.organizationId || auth.organizationId;
 
-    if (!orgId) {
-      return reply.status(400).send({
-        error: "MISSING_ORGANIZATION_ID",
-        message: "Query parameter 'organizationId' or Authorization header is required",
-      });
+    try {
+      if (authService) {
+        authService.assertCompanyMember(auth);
+        authService.assertTenantAccess(auth, orgId);
+      }
+    } catch (err: unknown) {
+      if (isTenantOrAuthForbiddenError(err)) {
+        const message = err instanceof Error ? err.message : "Forbidden";
+        return reply.status(403).send({ error: "FORBIDDEN", message });
+      }
+      return reply.status(401).send({ error: "UNAUTHORIZED", message: "Authentication failed" });
     }
 
     const rawInvitations = invitationService.listInvitations(orgId);
-    // Blind reviewer protection: redact accommodation status/notes from reviewer role
-    let role: string | undefined;
-    if (authService && request.headers.authorization) {
-      try {
-        role = authService.parseAuthHeader(request.headers.authorization).role;
-      } catch {
-        // already validated above
-      }
-    }
+    // Blind reviewer protection: redact accommodation status/notes from reviewer/interviewer roles
+    const role = auth.role;
     const invitations =
       role === "reviewer" || role === "interviewer"
         ? rawInvitations.map(({ accommodationMultiplier: _m, accommodationNote: _n, ...rest }) => rest)
@@ -216,27 +201,23 @@ export const invitationsRoutes: FastifyPluginAsync<{
 
   // 5. Revoke Invitation
   fastify.post("/:invitationId/revoke", async (request, reply) => {
+    const auth = (request as { auth?: ReturnType<AuthService["parseAuthHeader"]> }).auth;
+    if (!auth) {
+      return reply.status(401).send({ error: "UNAUTHORIZED", message: "Authentication required" });
+    }
     const { invitationId } = request.params as { invitationId: string };
     const query = request.query as { organizationId?: string };
-    const orgId = query?.organizationId;
-
-    if (!orgId) {
-      return reply.status(400).send({
-        error: "MISSING_ORGANIZATION_ID",
-        message: "Query parameter 'organizationId' is required",
-      });
-    }
+    const orgId = query?.organizationId || auth.organizationId;
 
     try {
-      if (authService && request.headers.authorization) {
-        const auth = authService.parseAuthHeader(request.headers.authorization);
+      if (authService) {
         authService.assertTenantAccess(auth, orgId);
-        if (!["owner", "admin"].includes(auth.role)) {
-          return reply.status(403).send({
-            error: "FORBIDDEN",
-            message: `Role '${auth.role}' cannot revoke invitations`,
-          });
-        }
+      }
+      if (!["owner", "admin"].includes(auth.role)) {
+        return reply.status(403).send({
+          error: "FORBIDDEN",
+          message: `Role '${auth.role}' cannot revoke invitations`,
+        });
       }
 
       const revoked = invitationService.revokeInvitation(orgId, invitationId);

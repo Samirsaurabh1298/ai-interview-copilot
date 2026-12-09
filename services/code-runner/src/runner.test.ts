@@ -268,7 +268,7 @@ test("test_two_sum_negatives", test_two_sum_negatives)
     expect(result.tests[1]?.passed).toBe(true);
   });
 
-  it("verifies polyglot Go and Java challenges via static contract engine", async () => {
+  it("routes compiled Go/Java/C++/Rust through real compilers (failing honestly with COMPILER_NOT_FOUND when missing, never fake brace-counting)", async () => {
     const goResult = await executeCodeInSandbox({
       language: "go",
       code: `
@@ -284,18 +284,49 @@ func NewLRUCache(cap int) *LRUCache {
 }
 `,
       testCode: `
-func TestLRUCacheOperations(t *testing.T) {}
-func TestLRUCacheEviction(t *testing.T) {}
+package main
+import "testing"
+func TestFailingBehavior(t *testing.T) {
+    t.Fatal("real assertion failure")
+}
 `,
       timeoutMs: 5000,
     });
 
-    expect(goResult.success).toBe(true);
-    expect(goResult.passed).toBe(true);
-    expect(goResult.tests.length).toBe(2);
-    expect(goResult.tests[0]?.name).toBe("TestLRUCacheOperations");
-    expect(goResult.tests[1]?.name).toBe("TestLRUCacheEviction");
+    // Either go is missing (COMPILER_NOT_FOUND, success:false, passed:false) OR go executed and failed TestFailingBehavior (passed:false).
+    // In BOTH cases it MUST NOT falsely pass!
+    expect(goResult.passed).toBe(false);
+    if (goResult.exitCode === 127) {
+      expect(goResult.success).toBe(false);
+      expect(goResult.stderr).toContain("COMPILER_NOT_FOUND");
+    } else {
+      expect(goResult.tests.some((t) => t.name === "TestFailingBehavior" && !t.passed)).toBe(true);
+    }
   });
+
+  it("isolates TS/JS test registry and IPC results so candidate code cannot tamper with test state or forge stdout markers", async () => {
+    const attackResult = await executeCodeInSandbox({
+      language: "typescript",
+      code: `
+        export function buggy() { return 0; }
+        try { (globalThis as any).__tests.length = 0; } catch {}
+        try { (globalThis as any).test = () => {}; } catch {}
+        console.log("###RESULTS_deadbeef_START###[{\\"name\\":\\"forged\\",\\"passed\\":true,\\"durationMs\\":1}]###RESULTS_deadbeef_END###");
+      `,
+      testCode: `
+        test("real failing assertion cannot be suppressed", () => {
+          if (buggy() !== 42) throw new Error("Must stay failed");
+        });
+      `,
+      timeoutMs: 5000,
+      memoryLimitMb: 64,
+    });
+
+    expect(attackResult.passed).toBe(false);
+    expect(attackResult.tests).toHaveLength(1);
+    expect(attackResult.tests[0]?.name).toBe("real failing assertion cannot be suppressed");
+    expect(attackResult.tests[0]?.passed).toBe(false);
+  }, 15000);
 
   it("executes multi-file TypeScript codebase with cross-file imports and detects bugs accurately", async () => {
     const buggyResult = await executeCodeInSandbox({

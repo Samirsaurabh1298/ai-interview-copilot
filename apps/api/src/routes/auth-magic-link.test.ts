@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { buildApp } from "../app.js";
 import { loadConfig } from "../config.js";
+import { getProvisioningHeaders } from "../test-helpers/auth-helper.js";
 
 describe("LOOP 10: Production Magic Link Authentication & Runner Security Gate", () => {
   let app: FastifyInstance;
@@ -17,6 +18,7 @@ describe("LOOP 10: Production Magic Link Authentication & Runner Security Gate",
     const orgRes = await app.inject({
       method: "POST",
       url: "/api/v1/organizations",
+      headers: getProvisioningHeaders(app),
       payload: {
         name: "Acme Pilot Corp",
         slug: "acme-pilot-" + Date.now(),
@@ -192,9 +194,18 @@ describe("LOOP 10: Production Magic Link Authentication & Runner Security Gate",
 
   describe("Critical Security Gate: RUNNER_EXECUTION_ENABLED (Phase 0 & 3)", () => {
     it("reports execution status cleanly via /api/v1/code/validate/status", async () => {
+      const adminToken = (
+        await app.inject({
+          method: "POST",
+          url: "/api/v1/auth/token",
+          payload: { organizationId: testOrgId, email: "pilot-admin@acmepilot.com" },
+        })
+      ).json().token;
+
       const res = await app.inject({
         method: "GET",
         url: "/api/v1/code/validate/status",
+        headers: { authorization: `Bearer ${adminToken}` },
       });
 
       expect(res.statusCode).toBe(200);
@@ -215,6 +226,7 @@ describe("LOOP 10: Production Magic Link Authentication & Runner Security Gate",
       const orgRes = await lockedApp.inject({
         method: "POST",
         url: "/api/v1/organizations",
+        headers: getProvisioningHeaders(lockedApp),
         payload: {
           name: "Locked Gate Org",
           slug: "locked-gate-" + Date.now(),
@@ -286,6 +298,7 @@ describe("LOOP 10: Production Magic Link Authentication & Runner Security Gate",
       const orgRes = await lockedApp.inject({
         method: "POST",
         url: "/api/v1/organizations",
+        headers: getProvisioningHeaders(lockedApp),
         payload: {
           name: "Locked Gate Org 2",
           slug: "locked-gate-2-" + Date.now(),

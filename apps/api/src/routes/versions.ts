@@ -1,5 +1,5 @@
 import type { FastifyPluginAsync } from "fastify";
-import { PublishVersionRequestSchema } from "@ai-copilot/contracts";
+import { PublishVersionRequestSchema, type AuthUserContext } from "@ai-copilot/contracts";
 import type { AssessmentVersioningService } from "../services/versioning.js";
 import { VersionNotFoundError } from "../services/versioning.js";
 import type { AssessmentTemplateService } from "../services/template.js";
@@ -18,11 +18,16 @@ export const versionsRoutes: FastifyPluginAsync<{
 
   // 1. Publish Immutable Version
   fastify.post("/templates/:templateId/versions", async (request, reply) => {
+    const auth = (request as { auth?: AuthUserContext }).auth;
+    if (!auth) {
+      return reply.status(401).send({ error: "UNAUTHORIZED", message: "Authentication required" });
+    }
+
     const { templateId } = request.params as { templateId: string };
     const query = request.query as { organizationId?: string };
 
     const rawBody = (request.body as Record<string, any>) || {};
-    const orgId = rawBody.organizationId || query?.organizationId;
+    const orgId = rawBody.organizationId || query?.organizationId || auth.organizationId;
 
     const parse = PublishVersionRequestSchema.safeParse({
       ...rawBody,
@@ -38,15 +43,15 @@ export const versionsRoutes: FastifyPluginAsync<{
     }
 
     try {
-      if (authService && request.headers.authorization) {
-        const auth = authService.parseAuthHeader(request.headers.authorization);
+      if (authService) {
         authService.assertTenantAccess(auth, parse.data.organizationId);
-        if (!["owner", "admin"].includes(auth.role)) {
-          return reply.status(403).send({
-            error: "FORBIDDEN",
-            message: `Role '${auth.role}' lacks permission to publish assessment versions`,
-          });
-        }
+        authService.assertCompanyMember(auth);
+      }
+      if (!["owner", "admin"].includes(auth.role)) {
+        return reply.status(403).send({
+          error: "FORBIDDEN",
+          message: `Role '${auth.role}' lacks permission to publish assessment versions`,
+        });
       }
 
       const version = versioningService.publishVersion(parse.data, templateService);
@@ -62,23 +67,21 @@ export const versionsRoutes: FastifyPluginAsync<{
     }
   });
 
-  // 2. List Versions for a Template (Tenant Guarded)
+  // 2. List Versions for a Template (Tenant & Company Member Guarded)
   fastify.get("/templates/:templateId/versions", async (request, reply) => {
-    const { templateId } = request.params as { templateId: string };
-    const query = request.query as { organizationId?: string };
-    const orgId = query?.organizationId;
-
-    if (!orgId) {
-      return reply.status(400).send({
-        error: "MISSING_ORGANIZATION_ID",
-        message: "Query parameter 'organizationId' is required",
-      });
+    const auth = (request as { auth?: AuthUserContext }).auth;
+    if (!auth) {
+      return reply.status(401).send({ error: "UNAUTHORIZED", message: "Authentication required" });
     }
 
+    const { templateId } = request.params as { templateId: string };
+    const query = request.query as { organizationId?: string };
+    const orgId = query?.organizationId || auth.organizationId;
+
     try {
-      if (authService && request.headers.authorization) {
-        const auth = authService.parseAuthHeader(request.headers.authorization);
+      if (authService) {
         authService.assertTenantAccess(auth, orgId);
+        authService.assertCompanyMember(auth);
       }
     } catch (err) {
       if (err instanceof TenantAccessDeniedError || err instanceof AuthorizationError) {
@@ -91,8 +94,13 @@ export const versionsRoutes: FastifyPluginAsync<{
     return reply.status(200).send({ versions, total: versions.length });
   });
 
-  // 3. Get Immutable Version by ID (Tenant Guarded)
+  // 3. Get Immutable Version by ID (Tenant & Company Member Guarded)
   fastify.get("/versions/:versionId", async (request, reply) => {
+    const auth = (request as { auth?: AuthUserContext }).auth;
+    if (!auth) {
+      return reply.status(401).send({ error: "UNAUTHORIZED", message: "Authentication required" });
+    }
+
     const { versionId } = request.params as { versionId: string };
     const query = request.query as { organizationId?: string };
     const version = versioningService.getVersionById(versionId, query?.organizationId);
@@ -105,9 +113,9 @@ export const versionsRoutes: FastifyPluginAsync<{
     }
 
     try {
-      if (authService && request.headers.authorization) {
-        const auth = authService.parseAuthHeader(request.headers.authorization);
+      if (authService) {
         authService.assertTenantAccess(auth, version.organizationId);
+        authService.assertCompanyMember(auth);
       }
     } catch (err) {
       if (err instanceof TenantAccessDeniedError || err instanceof AuthorizationError) {
@@ -119,16 +127,21 @@ export const versionsRoutes: FastifyPluginAsync<{
     return reply.status(200).send(version);
   });
 
-  // 4. Verify Cryptographic Integrity
+  // 4. Verify Cryptographic Integrity (Tenant & Company Member Guarded)
   fastify.get("/versions/:versionId/verify", async (request, reply) => {
+    const auth = (request as { auth?: AuthUserContext }).auth;
+    if (!auth) {
+      return reply.status(401).send({ error: "UNAUTHORIZED", message: "Authentication required" });
+    }
+
     const { versionId } = request.params as { versionId: string };
     const query = request.query as { organizationId?: string };
 
     try {
       const version = versioningService.getVersionById(versionId, query?.organizationId);
-      if (version && authService && request.headers.authorization) {
-        const auth = authService.parseAuthHeader(request.headers.authorization);
+      if (version && authService) {
         authService.assertTenantAccess(auth, version.organizationId);
+        authService.assertCompanyMember(auth);
       }
 
       const verification = versioningService.verifyVersionIntegrity(versionId);

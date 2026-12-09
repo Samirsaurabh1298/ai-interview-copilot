@@ -169,6 +169,18 @@ export const answersRoutes: FastifyPluginAsync<{
             });
           }
 
+          const serverActiveTaskId =
+            session.workspaceSnapshot?.activeTaskId || template.tasks[0]?.id;
+
+          if (auth?.role === "candidate") {
+            if (serverActiveTaskId && query.taskId !== serverActiveTaskId) {
+              return reply.status(403).send({
+                error: "TASK_NOT_ACTIVE",
+                message: `Task '${query.taskId}' is not active for this session (active task: '${serverActiveTaskId}'). Switch active task via POST /api/v1/sessions/${session.id}/active-task first.`,
+              });
+            }
+          }
+
           const task = template.tasks.find((t) => t.id === query.taskId);
           if (!task) {
             return reply.status(404).send({

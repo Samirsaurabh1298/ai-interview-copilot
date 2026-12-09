@@ -1,6 +1,6 @@
 # AI Coding Assessment Platform: Enterprise B2B Technical Evaluation System
 
-[![Tests](https://img.shields.io/badge/tests-344%20unit%20%2B%201%20e2e%20passing-brightgreen.svg)](https://github.com/Samirsaurabh1298/ai-interview-copilot)
+[![Tests](https://img.shields.io/badge/tests-353%20unit%20%2B%201%20e2e%20passing-brightgreen.svg)](https://github.com/Samirsaurabh1298/ai-interview-copilot)
 [![Typecheck](https://img.shields.io/badge/typecheck-12%2F12%20green-brightgreen.svg)](https://github.com/Samirsaurabh1298/ai-interview-copilot)
 [![Node.js](https://img.shields.io/badge/node-v22%20LTS%20(target%20v24%20LTS)-blue.svg)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-v12.16.1-orange.svg)](https://pnpm.io)
@@ -13,7 +13,8 @@
 
 ## Documentation Map
 
-- **System Architecture & Subsystem Specs (Single Source of Truth, `HEAD = Loop 14.0.3`):** [PROJECT_OVERVIEW.md](./PROJECT_OVERVIEW.md)
+- **For Engineering Leaders, Recruiting & Security Buyers (Business Case & Product Value):** [BUYER.md](./BUYER.md)
+- **System Architecture & Subsystem Specs (`HEAD = Loop 15.0.2`):** [PROJECT_OVERVIEW.md](./PROJECT_OVERVIEW.md)
 - **Staging Cutover & 4-Gate Launch Runbook:** [deploy/STAGING_CUTOVER_RUNBOOK.md](./deploy/STAGING_CUTOVER_RUNBOOK.md)
 - **Chronological Release & Loop History:** [CHANGELOG.md](./CHANGELOG.md)
 
@@ -21,7 +22,7 @@
 
 ## Core Architectural Highlights
 
-1. **Auth, Multi-Tenant RBAC, Magic Links & Server Revocation:** Timing-safe HMAC-SHA256 JWTs, SQL-backed single-use 32-byte SHA-256 Magic Links (15-min TTL, anti-enumeration, persistent DB rate limiting in `auth_rate_limits`), database-backed `revoked_tokens` (`POST /api/v1/auth/logout`) + `token_version` invalidation, sole-owner guards, and `assertCompanyMember` boundaries blocking candidate tokens (`403 FORBIDDEN`) across all company routes.
+1. **Zero-Trust Auth, Multi-Tenant RBAC, Magic Links & Server Revocation:** Global default-deny Bearer JWT `preHandler`, fail-fast secret checks (`JWT_SECRET` / `CODE_RUNNER_SECRET` outside `NODE_ENV=test`), timing-safe HMAC-SHA256 JWTs, SQL-backed single-use 32-byte SHA-256 Magic Links (15-min TTL, anti-enumeration, persistent DB rate limiting in `auth_rate_limits`), database-backed `revoked_tokens` (`POST /api/v1/auth/logout`) + `token_version` invalidation, sole-owner guards, and `assertCompanyMember` boundaries blocking candidate tokens (`403 FORBIDDEN`) across all company routes and reports.
 2. **Company Assessment Studio, Flagship Catalog & ZIP Authoring:** Visual multi-task builder supporting `question_set`, `coding_challenge`, and multi-file `repository_task` sections, 5 seeded flagship multi-file repository challenges (`GET /templates/flagship`, `POST .../clone`) with `flawed_junior` traps across React/TS, Node/TS, Python, and Go, streaming PKZip imports, hidden test scrubbing, and immutable SHA-256 versioning.
 3. **7-State Lifecycle FSM & Durable Autosave Idempotency:** Explicit server-authoritative FSM (`CREATED`, `ACTIVE`, `PAUSED`, `GRACE_PERIOD`, `FINALIZING`, `SUBMITTED`, `TERMINATED`), PostgreSQL `clock_timestamp()` deadlines, lease-fenced crash recovery (`SessionExpiryProcessor`), and `session_autosave_mutations` idempotency (`baseRevision`, `clientMutationId`, SHA-256 request hashing).
 4. **Per-Task AI Policies, Weak-AI Simulation & Dynamic Diff-Anchored Defense:** Enforces 4 canonical AI modes (`prohibited`, `restricted_explainer`, `full_copilot`, `flawed_junior`) with server-side `allowedModel`/provider locking, mandatory explicit candidate diff review (**AD #7**), XML prompt-injection isolation (`<untrusted_code>`), and dynamically generated diff- and patch-anchored defense prompts (`POST /sessions/:id/defense-prompts`, company overhead outside candidate AI budgets with `<4s` deterministic heuristic fallback) sealed into `submission_artifacts`.
@@ -71,7 +72,7 @@ Open **`http://localhost:5173`**. *(Note: `RUNNER_EXECUTION_ENABLED` defaults to
 
 ```bash
 pnpm run typecheck                    # 12 / 12 workspace projects passing strict tsc --noEmit
-pnpm test                             # 344 / 344 unit & integration tests passing across 58 test files (12 packages)
+pnpm test                             # 353 / 353 unit & integration tests passing across 59 test files (12 packages)
 pnpm run test:e2e                     # 1 / 1 end-to-end journey test passing (e2e/critical-journey.e2e.test.tsx)
 pnpm run verify:load -- --self-hosted # 20-candidate concurrency & invariant load drill (0 invariant failures)
 ```

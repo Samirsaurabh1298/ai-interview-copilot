@@ -6,10 +6,13 @@ export const MAX_WORKSPACE_BYTES = 512 * 1024; // 512 KB
 
 const RESERVED_SANDBOX_FILES = new Set([
   "runner.ts",
+  "runner.mjs",
   "runner.py",
   "__sandbox_harness__.ts",
   "__sandbox_harness__.py",
   "__sandbox_tests__.ts",
+  "__sandbox_tests__.js",
+  "__sandbox_tests__.mjs",
   "__sandbox_tests__.py",
   "solution_code.txt",
   "test_code.txt",

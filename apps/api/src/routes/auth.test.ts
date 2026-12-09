@@ -3,6 +3,7 @@ import type { FastifyInstance } from "fastify";
 import { buildApp } from "../app.js";
 import { loadConfig } from "../config.js";
 import { AuthService } from "../services/auth.js";
+import { createAuthedTestOrg, getProvisioningHeaders } from "../test-helpers/auth-helper.js";
 
 describe("Authentication & RBAC Integration Tests", () => {
   let app: FastifyInstance;
@@ -27,6 +28,7 @@ describe("Authentication & RBAC Integration Tests", () => {
     const orgRes = await app.inject({
       method: "POST",
       url: "/api/v1/organizations",
+      headers: getProvisioningHeaders(app),
       payload: {
         name: "Auth Test Corp",
         ownerEmail: "owner@authtest.com",
@@ -73,6 +75,7 @@ describe("Authentication & RBAC Integration Tests", () => {
     const orgRes = await app.inject({
       method: "POST",
       url: "/api/v1/organizations",
+      headers: getProvisioningHeaders(app),
       payload: {
         name: "Profile Test Corp",
         ownerEmail: "lead@profile.com",
@@ -127,21 +130,17 @@ describe("Authentication & RBAC Integration Tests", () => {
   });
 
   it("enforces role-based access control (RBAC) on candidate token issuance", async () => {
-    const orgRes = await app.inject({
-      method: "POST",
-      url: "/api/v1/organizations",
-      payload: {
-        name: "RBAC Test Corp",
-        ownerEmail: "admin@rbac.com",
-        ownerName: "Admin User",
-      },
+    const { organization, token: ownerToken } = await createAuthedTestOrg(app, {
+      name: "RBAC Test Corp",
+      ownerEmail: "admin@rbac.com",
+      ownerName: "Admin User",
     });
-    const { organization } = JSON.parse(orgRes.body);
 
     // Add a Reviewer member to the organization
     const reviewerRes = await app.inject({
       method: "POST",
       url: `/api/v1/organizations/${organization.id}/members`,
+      headers: { authorization: `Bearer ${ownerToken}` },
       payload: {
         name: "Reviewer User",
         email: "reviewer@rbac.com",
@@ -203,6 +202,7 @@ describe("Authentication & RBAC Integration Tests", () => {
     const orgARes = await app.inject({
       method: "POST",
       url: "/api/v1/organizations",
+      headers: getProvisioningHeaders(app),
       payload: { name: "Org Alpha", ownerEmail: "owner@alpha.com", ownerName: "Alpha" },
     });
     const { organization: orgA } = JSON.parse(orgARes.body);
@@ -211,6 +211,7 @@ describe("Authentication & RBAC Integration Tests", () => {
     const orgBRes = await app.inject({
       method: "POST",
       url: "/api/v1/organizations",
+      headers: getProvisioningHeaders(app),
       payload: { name: "Org Beta", ownerEmail: "owner@beta.com", ownerName: "Beta" },
     });
     const { organization: orgB } = JSON.parse(orgBRes.body);

@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach } from "vitest";
 import { buildApp } from "../app.js";
 import type { FastifyInstance } from "fastify";
 import type { AppConfig } from "../config.js";
+import { getSeededAcmeAuth } from "../test-helpers/auth-helper.js";
 
 const testConfig: AppConfig = {
   PORT: 4015,
@@ -20,13 +21,12 @@ describe("LOOP 7 — Proctoring & Anti-Cheat Evidence Pipeline Tests", () => {
   });
 
   async function createSessionFixture() {
-    const orgRes = await app.inject({ method: "GET", url: "/api/v1/organizations" });
-    const { organizations } = JSON.parse(orgRes.body);
-    const orgId = organizations[0]?.id;
+    const { orgId, token: interviewerToken } = await getSeededAcmeAuth(app, "priya@acme.corp");
 
     const tmplRes = await app.inject({
       method: "GET",
       url: `/api/v1/templates?organizationId=${orgId}`,
+      headers: { authorization: `Bearer ${interviewerToken}` },
     });
     const { templates } = JSON.parse(tmplRes.body);
     const templateId = templates[0]?.id;
@@ -34,6 +34,7 @@ describe("LOOP 7 — Proctoring & Anti-Cheat Evidence Pipeline Tests", () => {
     const sessRes = await app.inject({
       method: "POST",
       url: "/api/v1/sessions",
+      headers: { authorization: `Bearer ${interviewerToken}` },
       payload: {
         organizationId: orgId,
         templateId,
@@ -43,14 +44,6 @@ describe("LOOP 7 — Proctoring & Anti-Cheat Evidence Pipeline Tests", () => {
       },
     });
     const session = JSON.parse(sessRes.body);
-
-    // Login as interviewer
-    const authRes = await app.inject({
-      method: "POST",
-      url: "/api/v1/auth/token",
-      payload: { organizationId: orgId, email: "priya@acme.corp" },
-    });
-    const { token: interviewerToken } = JSON.parse(authRes.body);
 
     return { orgId, session, interviewerToken };
   }
@@ -83,6 +76,7 @@ describe("LOOP 7 — Proctoring & Anti-Cheat Evidence Pipeline Tests", () => {
     await app.inject({
       method: "POST",
       url: `/api/v1/sessions/${session.id}/events`,
+      headers: { Authorization: `Bearer ${interviewerToken}` },
       payload: {
         events: [
           {

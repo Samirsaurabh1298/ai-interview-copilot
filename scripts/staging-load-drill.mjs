@@ -84,6 +84,8 @@ function startSelfHostedApi(port) {
     RUNNER_QUEUE_TIMEOUT_MS: "5000",
     EXPIRY_SWEEP_INTERVAL_MS: "60000",
     JWT_SECRET: "staging-load-drill-secret-key-at-least-32-chars",
+    CODE_RUNNER_SECRET: "staging-load-drill-runner-secret-at-least-32-chars",
+    ADMIN_PROVISIONING_SECRET: "staging-load-drill-provisioning-secret-32-chars",
   };
 
   if (fs.existsSync(distServer)) {
@@ -141,11 +143,17 @@ async function main() {
     if (!adminToken || !orgId) {
       const uniqueSuffix = Date.now().toString(36);
       const ownerEmail = `drill.owner.${uniqueSuffix}@load.test`;
+      const provSecret =
+        process.env.ADMIN_PROVISIONING_SECRET ||
+        "staging-load-drill-provisioning-secret-32-chars";
       const orgRes = await timedFetch(
         `${v1}/organizations`,
         {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            "x-provisioning-secret": provSecret,
+          },
           body: JSON.stringify({
             name: `Load Drill Org ${uniqueSuffix}`,
             slug: `load-drill-${uniqueSuffix}`,
@@ -177,7 +185,9 @@ async function main() {
     }
 
     // Check sandbox gate state
-    const runnerStatusRes = await fetch(`${v1}/code/validate/status`).then((r) => r.json());
+    const runnerStatusRes = await fetch(`${v1}/code/validate/status`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    }).then((r) => r.json());
     const executionEnabled = Boolean(runnerStatusRes?.executionEnabled);
 
     // Provision a flawed_junior coding challenge template + published version

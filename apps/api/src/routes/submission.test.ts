@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach } from "vitest";
 import { buildApp } from "../app.js";
 import type { FastifyInstance } from "fastify";
 import type { AppConfig } from "../config.js";
+import { getSeededAcmeAuth } from "../test-helpers/auth-helper.js";
 
 const testConfig: AppConfig = {
   PORT: 4007,
@@ -20,13 +21,12 @@ describe("Submission & Immutable Artifact Bundling Routes (Task 14 / AD #9)", ()
   });
 
   async function createTestSession() {
-    const orgRes = await app.inject({ method: "GET", url: "/api/v1/organizations" });
-    const { organizations } = JSON.parse(orgRes.body);
-    const orgId = organizations[0]?.id;
+    const { orgId, token: interviewerToken } = await getSeededAcmeAuth(app, "priya@acme.corp");
 
     const tmplRes = await app.inject({
       method: "GET",
       url: `/api/v1/templates?organizationId=${orgId}`,
+      headers: { authorization: `Bearer ${interviewerToken}` },
     });
     const { templates } = JSON.parse(tmplRes.body);
     const templateId = templates[0]?.id;
@@ -34,6 +34,7 @@ describe("Submission & Immutable Artifact Bundling Routes (Task 14 / AD #9)", ()
     const sessRes = await app.inject({
       method: "POST",
       url: "/api/v1/sessions",
+      headers: { authorization: `Bearer ${interviewerToken}` },
       payload: {
         organizationId: orgId,
         templateId,
@@ -43,14 +44,6 @@ describe("Submission & Immutable Artifact Bundling Routes (Task 14 / AD #9)", ()
       },
     });
     const session = JSON.parse(sessRes.body);
-
-    // Login as interviewer to create candidate token
-    const interviewerRes = await app.inject({
-      method: "POST",
-      url: "/api/v1/auth/token",
-      payload: { organizationId: orgId, email: "priya@acme.corp" },
-    });
-    const { token: interviewerToken } = JSON.parse(interviewerRes.body);
 
     const candTokenRes = await app.inject({
       method: "POST",
@@ -67,12 +60,7 @@ describe("Submission & Immutable Artifact Bundling Routes (Task 14 / AD #9)", ()
     const { token: candidateToken } = JSON.parse(candTokenRes.body);
 
     // Login as reviewer
-    const revRes = await app.inject({
-      method: "POST",
-      url: "/api/v1/auth/token",
-      payload: { organizationId: orgId, email: "marcus@acme.corp" },
-    });
-    const { token: reviewerToken } = JSON.parse(revRes.body);
+    const { token: reviewerToken } = await getSeededAcmeAuth(app, "marcus@acme.corp");
 
     return { orgId, templateId, session, candidateToken, reviewerToken, interviewerToken };
   }
@@ -278,6 +266,7 @@ export function filterAndSortTickets(
     const attackerSessRes = await app.inject({
       method: "POST",
       url: "/api/v1/sessions",
+      headers: { authorization: `Bearer ${interviewerToken}` },
       payload: {
         organizationId: orgId,
         templateId,

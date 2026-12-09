@@ -10,9 +10,11 @@ import { loadConfig } from "../config.js";
 import { getDb } from "../db/connection.js";
 import {
   assessmentSessions,
+  candidateInvitations,
   disclosureReceipts,
   retentionPurgeLogs,
 } from "../db/schema.js";
+import { getProvisioningHeaders } from "../test-helpers/auth-helper.js";
 
 describe("LOOP 14.0.1: Regulatory Compliance, Accommodations, Retention & Override Audit", () => {
   let app: FastifyInstance;
@@ -36,6 +38,7 @@ describe("LOOP 14.0.1: Regulatory Compliance, Accommodations, Retention & Overri
     const orgARes = await app.inject({
       method: "POST",
       url: "/api/v1/organizations",
+      headers: getProvisioningHeaders(app),
       payload: {
         name: "Compliance Enterprise A",
         slug: "compliance-org-a-" + Date.now(),
@@ -48,27 +51,6 @@ describe("LOOP 14.0.1: Regulatory Compliance, Accommodations, Retention & Overri
     orgAId = orgARes.json().organization.id;
     expect(orgARes.json().organization.dataRetentionDays).toBe(90);
 
-    await app.inject({
-      method: "POST",
-      url: `/api/v1/organizations/${orgAId}/members`,
-      payload: { name: "Admin A", email: "admin@comp-a.test", role: "admin" },
-    });
-    await app.inject({
-      method: "POST",
-      url: `/api/v1/organizations/${orgAId}/members`,
-      payload: { name: "Reviewer 1", email: "rev1@comp-a.test", role: "reviewer" },
-    });
-    await app.inject({
-      method: "POST",
-      url: `/api/v1/organizations/${orgAId}/members`,
-      payload: { name: "Reviewer 2", email: "rev2@comp-a.test", role: "reviewer" },
-    });
-    await app.inject({
-      method: "POST",
-      url: `/api/v1/organizations/${orgAId}/members`,
-      payload: { name: "Interviewer A", email: "int@comp-a.test", role: "interviewer" },
-    });
-
     const issueToken = async (orgId: string, email: string) =>
       (
         await app.inject({
@@ -79,6 +61,32 @@ describe("LOOP 14.0.1: Regulatory Compliance, Accommodations, Retention & Overri
       ).json().token as string;
 
     ownerToken = await issueToken(orgAId, "owner@comp-a.test");
+
+    await app.inject({
+      method: "POST",
+      url: `/api/v1/organizations/${orgAId}/members`,
+      headers: { authorization: `Bearer ${ownerToken}` },
+      payload: { name: "Admin A", email: "admin@comp-a.test", role: "admin" },
+    });
+    await app.inject({
+      method: "POST",
+      url: `/api/v1/organizations/${orgAId}/members`,
+      headers: { authorization: `Bearer ${ownerToken}` },
+      payload: { name: "Reviewer 1", email: "rev1@comp-a.test", role: "reviewer" },
+    });
+    await app.inject({
+      method: "POST",
+      url: `/api/v1/organizations/${orgAId}/members`,
+      headers: { authorization: `Bearer ${ownerToken}` },
+      payload: { name: "Reviewer 2", email: "rev2@comp-a.test", role: "reviewer" },
+    });
+    await app.inject({
+      method: "POST",
+      url: `/api/v1/organizations/${orgAId}/members`,
+      headers: { authorization: `Bearer ${ownerToken}` },
+      payload: { name: "Interviewer A", email: "int@comp-a.test", role: "interviewer" },
+    });
+
     adminToken = await issueToken(orgAId, "admin@comp-a.test");
     reviewer1Token = await issueToken(orgAId, "rev1@comp-a.test");
     reviewer2Token = await issueToken(orgAId, "rev2@comp-a.test");
@@ -87,6 +95,7 @@ describe("LOOP 14.0.1: Regulatory Compliance, Accommodations, Retention & Overri
     const orgBRes = await app.inject({
       method: "POST",
       url: "/api/v1/organizations",
+      headers: getProvisioningHeaders(app),
       payload: {
         name: "Cross Tenant Org B",
         slug: "compliance-org-b-" + Date.now(),
@@ -627,5 +636,58 @@ describe("LOOP 14.0.1: Regulatory Compliance, Accommodations, Retention & Overri
     expect(htmlExportRes.headers["content-type"]).toContain("text/html");
     expect(htmlExportRes.body).toContain("EU AI Act Article 50 &amp; GDPR Compliance Audit Report");
     expect(htmlExportRes.body).toContain("Compliance Auditable Service Bug");
+  });
+
+  it("e) GDPR erasure DELETE /sessions/:id/data redacts candidate invitation PII and deletes disclosure receipts", async () => {
+    const invRes = await app.inject({
+      method: "POST",
+      url: "/api/v1/invitations",
+      headers: { authorization: `Bearer ${ownerToken}` },
+      payload: {
+        organizationId: orgAId,
+        templateId,
+        candidateEmail: "gdpr.erase.me@example.com",
+        candidateName: "Erase Me Please",
+        accommodationMultiplier: 1.5,
+        accommodationNote: "Medical accommodation note PII",
+      },
+    });
+    expect(invRes.statusCode).toBe(201);
+    const inv = invRes.json();
+
+    const accRes = await app.inject({
+      method: "POST",
+      url: `/api/v1/invitations/accept/${inv.invitationToken}`,
+      payload: { agreedToIntegrityPolicy: true },
+    });
+    expect(accRes.statusCode).toBe(200);
+    const { sessionId } = accRes.json();
+
+    const delRes = await app.inject({
+      method: "DELETE",
+      url: `/api/v1/sessions/${sessionId}/data`,
+      headers: { authorization: `Bearer ${ownerToken}` },
+    });
+    expect(delRes.statusCode).toBe(200);
+    const delBody = delRes.json();
+    expect(delBody.recordsDeleted.session).toBe(true);
+    expect(delBody.recordsDeleted.candidateInvitationsRedacted).toBe(true);
+    expect(delBody.recordsDeleted.disclosureReceiptsDeleted).toBe(true);
+
+    const db = await getDb();
+    const invRows = await db
+      .select()
+      .from(candidateInvitations)
+      .where(eq(candidateInvitations.id, inv.id));
+    expect(invRows).toHaveLength(1);
+    expect(invRows[0]!.candidateEmail).not.toContain("gdpr.erase.me");
+    expect(invRows[0]!.candidateName).toBe("[REDACTED]");
+    expect(invRows[0]!.accommodationNote).toBeNull();
+
+    const receipts = await db
+      .select()
+      .from(disclosureReceipts)
+      .where(eq(disclosureReceipts.sessionId, sessionId));
+    expect(receipts).toHaveLength(0);
   });
 });

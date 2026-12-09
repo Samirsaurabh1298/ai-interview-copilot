@@ -20,11 +20,8 @@ import {
   InvalidStateTransitionError,
 } from "../services/session.js";
 import type { AuthService } from "../services/auth.js";
-import {
-  TenantAccessDeniedError,
-  AuthorizationError,
-  isTenantOrAuthForbiddenError,
-} from "../services/auth.js";
+import { isTenantOrAuthForbiddenError } from "../services/auth.js";
+import type { AuthUserContext } from "@ai-copilot/contracts";
 import type { SubmissionService } from "../services/submission.js";
 import { SubmissionNotFoundError } from "../services/submission.js";
 import type { DefensePromptsService } from "../services/defense-prompts.js";
@@ -37,8 +34,12 @@ export const sessionsRoutes: FastifyPluginAsync<{
 }> = async (fastify, opts) => {
   const { sessionService, authService, submissionService, defensePromptsService } = opts;
 
-  // 1. Create Assessment Session
+  // 1. Create Assessment Session (Company Members Only)
   fastify.post("/", async (request, reply) => {
+    const auth = (request as { auth?: AuthUserContext }).auth;
+    if (!auth) {
+      return reply.status(401).send({ error: "UNAUTHORIZED", message: "Authentication required" });
+    }
     const parse = CreateSessionRequestSchema.safeParse(request.body);
     if (!parse.success) {
       return reply.status(400).send({
@@ -48,10 +49,15 @@ export const sessionsRoutes: FastifyPluginAsync<{
     }
 
     try {
-      if (authService && request.headers.authorization) {
-        const auth = authService.parseAuthHeader(request.headers.authorization);
+      if (authService) {
         authService.assertTenantAccess(auth, parse.data.organizationId);
         authService.assertCompanyMember(auth);
+      }
+      if (!["owner", "admin", "interviewer"].includes(auth.role)) {
+        return reply.status(403).send({
+          error: "FORBIDDEN",
+          message: `Role '${auth.role}' is not authorized to create sessions`,
+        });
       }
 
       const session = sessionService.createSession(parse.data);
@@ -67,26 +73,20 @@ export const sessionsRoutes: FastifyPluginAsync<{
 
   // 2. Get Session by ID
   fastify.get("/:sessionId", async (request, reply) => {
+    const auth = (request as { auth?: AuthUserContext }).auth;
+    if (!auth) {
+      return reply.status(401).send({ error: "UNAUTHORIZED", message: "Authentication required" });
+    }
     const { sessionId } = request.params as { sessionId: string };
     try {
       const session = sessionService.getSession(sessionId);
 
-      let callerRole: string | undefined;
-      if (authService && request.headers.authorization) {
-        const auth = authService.parseAuthHeader(request.headers.authorization);
+      if (authService) {
         authService.assertTenantAccess(auth, session.organizationId);
-        callerRole = auth.role;
-        // Candidate token scoping: candidate can only view their own session
-        if (auth.role === "candidate" && auth.sessionId !== sessionId) {
-          return reply.status(403).send({
-            error: "FORBIDDEN",
-            message: "Candidate token is not authorized to access this session",
-          });
-        }
+        authService.assertSessionAccess(auth, sessionId);
       }
 
-      if (callerRole === "reviewer" || callerRole === "interviewer") {
-        // Strict blind-reviewer isolation: never reveal extra-time accommodations
+      if (auth.role === "reviewer" || auth.role === "interviewer") {
         const {
           accommodationMultiplier: _m,
           accommodationApplied: _a,
@@ -109,13 +109,25 @@ export const sessionsRoutes: FastifyPluginAsync<{
 
   // 3. Candidate Session Heartbeat & Expiration Watchdog
   fastify.get("/:sessionId/heartbeat", async (request, reply) => {
+    const auth = (request as { auth?: AuthUserContext }).auth;
+    if (!auth) {
+      return reply.status(401).send({ error: "UNAUTHORIZED", message: "Authentication required" });
+    }
     const { sessionId } = request.params as { sessionId: string };
     try {
+      const session = sessionService.getSession(sessionId);
+      if (authService) {
+        authService.assertTenantAccess(auth, session.organizationId);
+        authService.assertSessionAccess(auth, sessionId);
+      }
       const heartbeat = sessionService.heartbeat(sessionId);
       return reply.status(200).send(heartbeat);
     } catch (err: unknown) {
       if (err instanceof SessionNotFoundError) {
         return reply.status(404).send({ error: "SESSION_NOT_FOUND", message: err.message });
+      }
+      if (isTenantOrAuthForbiddenError(err)) {
+        return reply.status(403).send({ error: "FORBIDDEN", message: err instanceof Error ? err.message : "Forbidden" });
       }
       throw err;
     }
@@ -123,6 +135,10 @@ export const sessionsRoutes: FastifyPluginAsync<{
 
   // 4. Autosave Workspace Code
   fastify.patch("/:sessionId/workspace", async (request, reply) => {
+    const auth = (request as { auth?: AuthUserContext }).auth;
+    if (!auth) {
+      return reply.status(401).send({ error: "UNAUTHORIZED", message: "Authentication required" });
+    }
     const { sessionId } = request.params as { sessionId: string };
     const parse = UpdateWorkspaceRequestSchema.safeParse(request.body);
     if (!parse.success) {
@@ -134,8 +150,7 @@ export const sessionsRoutes: FastifyPluginAsync<{
 
     try {
       const session = sessionService.getSession(sessionId);
-      if (authService && request.headers.authorization) {
-        const auth = authService.parseAuthHeader(request.headers.authorization);
+      if (authService) {
         authService.assertTenantAccess(auth, session.organizationId);
         authService.assertSessionAccess(auth, sessionId);
       }
@@ -232,9 +247,12 @@ export const sessionsRoutes: FastifyPluginAsync<{
     }
 
     try {
+      const auth = (request as { auth?: AuthUserContext }).auth;
+      if (!auth) {
+        return reply.status(401).send({ error: "UNAUTHORIZED", message: "Authentication required" });
+      }
       const session = sessionService.getSession(sessionId);
-      if (authService && request.headers.authorization) {
-        const auth = authService.parseAuthHeader(request.headers.authorization);
+      if (authService) {
         authService.assertTenantAccess(auth, session.organizationId);
         authService.assertSessionAccess(auth, sessionId);
       }
@@ -354,16 +372,17 @@ export const sessionsRoutes: FastifyPluginAsync<{
 
   // 5b. Retrieve Immutable Submission Artifact (Task 14)
   fastify.get("/:sessionId/submission", async (request, reply) => {
+    const auth = (request as { auth?: AuthUserContext }).auth;
+    if (!auth) {
+      return reply.status(401).send({ error: "UNAUTHORIZED", message: "Authentication required" });
+    }
     const { sessionId } = request.params as { sessionId: string };
     try {
       const session = sessionService.getSession(sessionId);
 
-      if (authService && request.headers.authorization) {
-        const auth = authService.parseAuthHeader(request.headers.authorization);
+      if (authService) {
         authService.assertTenantAccess(auth, session.organizationId);
-        if (auth.role === "candidate" && auth.sessionId !== sessionId) {
-          return reply.status(403).send({ error: "FORBIDDEN", message: "Candidate cannot inspect another session's submission" });
-        }
+        authService.assertSessionAccess(auth, sessionId);
       }
 
       if (!submissionService) {
@@ -515,6 +534,10 @@ export const sessionsRoutes: FastifyPluginAsync<{
 
   // 7. Terminate Session (Admin / Interviewer emergency control)
   fastify.post("/:sessionId/terminate", async (request, reply) => {
+    const auth = (request as { auth?: AuthUserContext }).auth;
+    if (!auth) {
+      return reply.status(401).send({ error: "UNAUTHORIZED", message: "Authentication required" });
+    }
     const { sessionId } = request.params as { sessionId: string };
     const body = (request.body as { reason?: string }) || {};
     const reason = body.reason || "Terminated by interviewer";
@@ -522,15 +545,14 @@ export const sessionsRoutes: FastifyPluginAsync<{
     try {
       const session = sessionService.getSession(sessionId);
 
-      if (authService && request.headers.authorization) {
-        const auth = authService.parseAuthHeader(request.headers.authorization);
+      if (authService) {
         authService.assertTenantAccess(auth, session.organizationId);
-        if (!["owner", "admin", "interviewer"].includes(auth.role)) {
-          return reply.status(403).send({
-            error: "FORBIDDEN",
-            message: `Role '${auth.role}' is not authorized to terminate candidate sessions`,
-          });
-        }
+      }
+      if (!["owner", "admin", "interviewer"].includes(auth.role)) {
+        return reply.status(403).send({
+          error: "FORBIDDEN",
+          message: `Role '${auth.role}' is not authorized to terminate candidate sessions`,
+        });
       }
 
       const terminated = sessionService.terminateSession(sessionId, reason);
@@ -546,37 +568,72 @@ export const sessionsRoutes: FastifyPluginAsync<{
     }
   });
 
-  // 7. List Sessions for Organization (Tenant Guarded)
+  // 8. List Sessions for Organization (Tenant & Company Member Guarded)
   fastify.get("/", async (request, reply) => {
-    const query = request.query as { organizationId?: string };
-    let orgId = query?.organizationId;
-
-    if (authService && request.headers.authorization) {
-      try {
-        const auth = authService.parseAuthHeader(request.headers.authorization);
-        authService.assertCompanyMember(auth);
-        if (orgId) {
-          authService.assertTenantAccess(auth, orgId);
-        } else {
-          orgId = auth.organizationId;
-        }
-      } catch (err: unknown) {
-        if (err instanceof TenantAccessDeniedError || err instanceof AuthorizationError) {
-          return reply.status(403).send({ error: "FORBIDDEN", message: err.message });
-        }
-        return reply.status(401).send({ error: "UNAUTHORIZED", message: "Authentication failed" });
-      }
+    const auth = (request as { auth?: AuthUserContext }).auth;
+    if (!auth) {
+      return reply.status(401).send({ error: "UNAUTHORIZED", message: "Authentication required" });
     }
+    const query = request.query as { organizationId?: string };
+    const orgId = query?.organizationId || auth.organizationId;
 
-    if (!orgId) {
-      return reply.status(400).send({
-        error: "MISSING_ORGANIZATION_ID",
-        message: "Query parameter 'organizationId' or Authorization header is required",
-      });
+    try {
+      if (authService) {
+        authService.assertCompanyMember(auth);
+        authService.assertTenantAccess(auth, orgId);
+      }
+    } catch (err: unknown) {
+      if (isTenantOrAuthForbiddenError(err)) {
+        return reply.status(403).send({ error: "FORBIDDEN", message: err instanceof Error ? err.message : "Forbidden" });
+      }
+      return reply.status(401).send({ error: "UNAUTHORIZED", message: "Authentication failed" });
     }
 
     const sessions = sessionService.listSessionsForOrg(orgId);
     return reply.status(200).send({ sessions, total: sessions.length });
+  });
+
+  // 9. Switch Active Task (Server-Authoritative Task State for AI Policy Binding)
+  fastify.post("/:sessionId/active-task", async (request, reply) => {
+    const auth = (request as { auth?: AuthUserContext }).auth;
+    if (!auth) {
+      return reply.status(401).send({ error: "UNAUTHORIZED", message: "Authentication required" });
+    }
+    const { sessionId } = request.params as { sessionId: string };
+    const bodyParse = z.object({ taskId: z.string().min(1) }).safeParse(request.body);
+    if (!bodyParse.success) {
+      return reply.status(400).send({
+        error: "VALIDATION_FAILED",
+        issues: bodyParse.error.issues,
+      });
+    }
+
+    try {
+      const session = sessionService.getSession(sessionId);
+      if (authService) {
+        authService.assertTenantAccess(auth, session.organizationId);
+        authService.assertSessionAccess(auth, sessionId);
+      }
+      const updated = await sessionService.setActiveTask(sessionId, bodyParse.data.taskId);
+      return reply.status(200).send({
+        sessionId: updated.id,
+        activeTaskId: updated.workspaceSnapshot.activeTaskId,
+      });
+    } catch (err: unknown) {
+      if (err instanceof SessionNotFoundError) {
+        return reply.status(404).send({ error: "SESSION_NOT_FOUND", message: err.message });
+      }
+      if (isTenantOrAuthForbiddenError(err)) {
+        return reply.status(403).send({ error: "FORBIDDEN", message: err instanceof Error ? err.message : "Forbidden" });
+      }
+      if (err instanceof SessionLockedError) {
+        return reply.status(410).send({ error: "SESSION_EXPIRED", message: err.message });
+      }
+      return reply.status(404).send({
+        error: "TASK_NOT_FOUND",
+        message: err instanceof Error ? err.message : "Task switch failed",
+      });
+    }
   });
 };
 

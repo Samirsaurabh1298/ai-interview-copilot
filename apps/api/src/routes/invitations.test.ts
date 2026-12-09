@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach } from "vitest";
 import { buildApp } from "../app.js";
 import type { FastifyInstance } from "fastify";
 import type { AppConfig } from "../config.js";
+import { getSeededAcmeAuth } from "../test-helpers/auth-helper.js";
 
 const testConfig: AppConfig = {
   PORT: 4002,
@@ -20,25 +21,15 @@ describe("Candidate Invitation & Onboarding Routes (Task 10)", () => {
   });
 
   it("allows interviewer to issue candidate invitation with secure token", async () => {
-    // 1. Get organization and member
-    const orgRes = await app.inject({ method: "GET", url: "/api/v1/organizations" });
-    const { organizations } = JSON.parse(orgRes.body);
-    const orgId = organizations[0].id;
+    const { orgId, token: interviewerToken } = await getSeededAcmeAuth(app, "priya@acme.corp");
 
     const tmplRes = await app.inject({
       method: "GET",
       url: `/api/v1/templates?organizationId=${orgId}`,
+      headers: { authorization: `Bearer ${interviewerToken}` },
     });
     const { templates } = JSON.parse(tmplRes.body);
     const templateId = templates[0].id;
-
-    // Login as interviewer
-    const authRes = await app.inject({
-      method: "POST",
-      url: "/api/v1/auth/token",
-      payload: { organizationId: orgId, email: "priya@acme.corp" },
-    });
-    const { token: interviewerToken } = JSON.parse(authRes.body);
 
     // 2. Issue invitation
     const inviteRes = await app.inject({
@@ -63,24 +54,15 @@ describe("Candidate Invitation & Onboarding Routes (Task 10)", () => {
   });
 
   it("rejects invitation creation if member has reviewer role (RBAC)", async () => {
-    const orgRes = await app.inject({ method: "GET", url: "/api/v1/organizations" });
-    const { organizations } = JSON.parse(orgRes.body);
-    const orgId = organizations[0].id;
+    const { orgId, token: reviewerToken } = await getSeededAcmeAuth(app, "marcus@acme.corp");
 
     const tmplRes = await app.inject({
       method: "GET",
       url: `/api/v1/templates?organizationId=${orgId}`,
+      headers: { authorization: `Bearer ${reviewerToken}` },
     });
     const { templates } = JSON.parse(tmplRes.body);
     const templateId = templates[0].id;
-
-    // Login as reviewer
-    const authRes = await app.inject({
-      method: "POST",
-      url: "/api/v1/auth/token",
-      payload: { organizationId: orgId, email: "marcus@acme.corp" },
-    });
-    const { token: reviewerToken } = JSON.parse(authRes.body);
 
     const inviteRes = await app.inject({
       method: "POST",
@@ -100,13 +82,12 @@ describe("Candidate Invitation & Onboarding Routes (Task 10)", () => {
   });
 
   it("verifies invitation token and returns candidate challenge brief", async () => {
-    const orgRes = await app.inject({ method: "GET", url: "/api/v1/organizations" });
-    const { organizations } = JSON.parse(orgRes.body);
-    const orgId = organizations[0].id;
+    const { orgId, token: ownerToken } = await getSeededAcmeAuth(app);
 
     const tmplRes = await app.inject({
       method: "GET",
       url: `/api/v1/templates?organizationId=${orgId}`,
+      headers: { authorization: `Bearer ${ownerToken}` },
     });
     const { templates } = JSON.parse(tmplRes.body);
     const templateId = templates[0].id;
@@ -115,6 +96,7 @@ describe("Candidate Invitation & Onboarding Routes (Task 10)", () => {
     const inviteRes = await app.inject({
       method: "POST",
       url: "/api/v1/invitations",
+      headers: { authorization: `Bearer ${ownerToken}` },
       payload: {
         organizationId: orgId,
         templateId,
@@ -124,7 +106,7 @@ describe("Candidate Invitation & Onboarding Routes (Task 10)", () => {
     });
     const { invitationToken } = JSON.parse(inviteRes.body);
 
-    // Verify token
+    // Verify token (public invite endpoint)
     const verifyRes = await app.inject({
       method: "GET",
       url: `/api/v1/invitations/verify/${invitationToken}`,
@@ -138,13 +120,12 @@ describe("Candidate Invitation & Onboarding Routes (Task 10)", () => {
   });
 
   it("accepts invitation with integrity agreement and provisions candidate assessment session", async () => {
-    const orgRes = await app.inject({ method: "GET", url: "/api/v1/organizations" });
-    const { organizations } = JSON.parse(orgRes.body);
-    const orgId = organizations[0].id;
+    const { orgId, token: ownerToken } = await getSeededAcmeAuth(app);
 
     const tmplRes = await app.inject({
       method: "GET",
       url: `/api/v1/templates?organizationId=${orgId}`,
+      headers: { authorization: `Bearer ${ownerToken}` },
     });
     const { templates } = JSON.parse(tmplRes.body);
     const templateId = templates[0].id;
@@ -152,6 +133,7 @@ describe("Candidate Invitation & Onboarding Routes (Task 10)", () => {
     const inviteRes = await app.inject({
       method: "POST",
       url: "/api/v1/invitations",
+      headers: { authorization: `Bearer ${ownerToken}` },
       payload: {
         organizationId: orgId,
         templateId,
@@ -161,7 +143,7 @@ describe("Candidate Invitation & Onboarding Routes (Task 10)", () => {
     });
     const { invitationToken } = JSON.parse(inviteRes.body);
 
-    // Accept invitation
+    // Accept invitation (public invite acceptance endpoint)
     const acceptRes = await app.inject({
       method: "POST",
       url: `/api/v1/invitations/accept/${invitationToken}`,

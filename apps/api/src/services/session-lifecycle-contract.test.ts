@@ -9,6 +9,7 @@ import type { AssessmentSessionService } from "./session.js";
 import type { SubmissionService } from "./submission.js";
 import type { SessionRepository } from "../repositories/session.repo.js";
 import type { SubmissionRepository } from "../repositories/submission.repo.js";
+import { getSeededAcmeAuth } from "../test-helpers/auth-helper.js";
 
 describe("LOOP 10.0.4.2: Deadline Enforcement & Finalization Contract Suite", () => {
   let app: FastifyInstance;
@@ -37,20 +38,17 @@ describe("LOOP 10.0.4.2: Deadline Enforcement & Finalization Contract Suite", ()
 
     await app.ready();
 
-    const orgRes = await app.inject({ method: "GET", url: "/api/v1/organizations" });
-    const { organizations } = JSON.parse(orgRes.body);
-    orgId = organizations[0].id;
+    const acme = await getSeededAcmeAuth(app, "priya@acme.corp");
+    orgId = acme.orgId;
+    adminToken = acme.token;
 
-    const tmplRes = await app.inject({ method: "GET", url: `/api/v1/templates?organizationId=${orgId}` });
+    const tmplRes = await app.inject({
+      method: "GET",
+      url: `/api/v1/templates?organizationId=${orgId}`,
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
     const { templates } = JSON.parse(tmplRes.body);
     templateId = templates[0].id;
-
-    const authRes = await app.inject({
-      method: "POST",
-      url: "/api/v1/auth/token",
-      payload: { organizationId: orgId, email: "priya@acme.corp" },
-    });
-    adminToken = JSON.parse(authRes.body).token;
 
     sessionService = (app as any).sessionService;
     submissionService = (app as any).submissionService;
@@ -90,6 +88,7 @@ describe("LOOP 10.0.4.2: Deadline Enforcement & Finalization Contract Suite", ()
       invitation,
       sessionBootstrap,
       sessionId: sessionBootstrap.sessionId as string,
+      candidateToken: sessionBootstrap.candidateToken as string,
     };
   }
 
@@ -97,7 +96,7 @@ describe("LOOP 10.0.4.2: Deadline Enforcement & Finalization Contract Suite", ()
   // 1. Autosave after deadline but before expiry sweep
   // --------------------------------------------------------------------------
   it("Test 1: strictly rejects autosaves after editing deadline even before background expiry sweep runs", async () => {
-    const { sessionId } = await createCandidateSession("post_deadline@test.com", "Post Deadline");
+    const { sessionId, candidateToken } = await createCandidateSession("post_deadline@test.com", "Post Deadline");
 
     // Save initial valid code
     await sessionService.updateWorkspaceCodeAsync(sessionId, {
@@ -117,6 +116,7 @@ describe("LOOP 10.0.4.2: Deadline Enforcement & Finalization Contract Suite", ()
     const patchRes = await app.inject({
       method: "PATCH",
       url: `/api/v1/sessions/${sessionId}/workspace`,
+      headers: { Authorization: `Bearer ${candidateToken}` },
       payload: {
         code: "export const illegalLateCode = 999;",
         baseRevision: 1,
@@ -169,7 +169,7 @@ describe("LOOP 10.0.4.2: Deadline Enforcement & Finalization Contract Suite", ()
   // 3. Autosave racing ACTIVE -> FINALIZING
   // --------------------------------------------------------------------------
   it("Test 3: handles race between candidate autosave and ACTIVE -> FINALIZING transition", async () => {
-    const { sessionId } = await createCandidateSession("race_final@test.com", "Race Finalizing");
+    const { sessionId, candidateToken } = await createCandidateSession("race_final@test.com", "Race Finalizing");
 
     await sessionService.updateWorkspaceCodeAsync(sessionId, {
       code: "export const preFinalCode = 1;",
@@ -189,6 +189,7 @@ describe("LOOP 10.0.4.2: Deadline Enforcement & Finalization Contract Suite", ()
     const patchRes = await app.inject({
       method: "PATCH",
       url: `/api/v1/sessions/${sessionId}/workspace`,
+      headers: { Authorization: `Bearer ${candidateToken}` },
       payload: {
         code: "export const injectedLateCode = 2;",
         baseRevision: 1,
@@ -207,7 +208,7 @@ describe("LOOP 10.0.4.2: Deadline Enforcement & Finalization Contract Suite", ()
   // 4. Paused and resumed session deadline calculations
   // --------------------------------------------------------------------------
   it("Test 4: preserves and extends authoritative deadline across proctor pause and resume", async () => {
-    const { sessionId } = await createCandidateSession("pause_resume@test.com", "Pause Resume");
+    const { sessionId, candidateToken } = await createCandidateSession("pause_resume@test.com", "Pause Resume");
 
     const initialDb = await sessionRepo.findById(sessionId);
     const initialExpiresAt = new Date(initialDb!.expiresAt).getTime();
@@ -221,6 +222,7 @@ describe("LOOP 10.0.4.2: Deadline Enforcement & Finalization Contract Suite", ()
     const pausePatch = await app.inject({
       method: "PATCH",
       url: `/api/v1/sessions/${sessionId}/workspace`,
+      headers: { Authorization: `Bearer ${candidateToken}` },
       payload: {
         code: "export const whilePaused = false;",
         baseRevision: 0,
@@ -246,6 +248,7 @@ describe("LOOP 10.0.4.2: Deadline Enforcement & Finalization Contract Suite", ()
     const resumePatch = await app.inject({
       method: "PATCH",
       url: `/api/v1/sessions/${sessionId}/workspace`,
+      headers: { Authorization: `Bearer ${candidateToken}` },
       payload: {
         code: "export const afterResume = true;",
         baseRevision: 0,

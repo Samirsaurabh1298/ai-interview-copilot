@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { buildApp } from "../app.js";
+import { getProvisioningHeaders } from "../test-helpers/auth-helper.js";
 import type {
   Organization,
   AssessmentSession,
@@ -54,6 +55,7 @@ describe("Multi-Reviewer Calibration & Consensus Routes (Task 16)", () => {
     const orgRes = await app.inject({
       method: "POST",
       url: "/api/v1/organizations",
+      headers: getProvisioningHeaders(app),
       payload: {
         name: "Calibration Testing Corp",
         ownerEmail: "owner@calibration.corp",
@@ -62,20 +64,30 @@ describe("Multi-Reviewer Calibration & Consensus Routes (Task 16)", () => {
     });
     testOrg = orgRes.json().organization;
 
+    const ownerTokenRes = await app.inject({
+      method: "POST",
+      url: "/api/v1/auth/token",
+      payload: { organizationId: testOrg.id, email: "owner@calibration.corp" },
+    });
+    const ownerToken = ownerTokenRes.json().token;
+
     // 2. Invite Reviewer A, Reviewer B, and Admin
     await app.inject({
       method: "POST",
       url: `/api/v1/organizations/${testOrg.id}/members`,
+      headers: { authorization: `Bearer ${ownerToken}` },
       payload: { name: "Reviewer Alice", email: "alice@calibration.corp", role: "reviewer" },
     });
     await app.inject({
       method: "POST",
       url: `/api/v1/organizations/${testOrg.id}/members`,
+      headers: { authorization: `Bearer ${ownerToken}` },
       payload: { name: "Reviewer Bob", email: "bob@calibration.corp", role: "reviewer" },
     });
     await app.inject({
       method: "POST",
       url: `/api/v1/organizations/${testOrg.id}/members`,
+      headers: { authorization: `Bearer ${ownerToken}` },
       payload: { name: "Admin Carol", email: "carol@calibration.corp", role: "admin" },
     });
 

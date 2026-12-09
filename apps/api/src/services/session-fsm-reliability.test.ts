@@ -13,6 +13,7 @@ import {
 import type { SubmissionService } from "./submission.js";
 import type { SessionRepository } from "../repositories/session.repo.js";
 import type { SubmissionRepository } from "../repositories/submission.repo.js";
+import { getSeededAcmeAuth } from "../test-helpers/auth-helper.js";
 
 describe("LOOP 10.0.4.1: FSM Reliability Acceptance Suite", () => {
   let app: FastifyInstance;
@@ -38,26 +39,17 @@ describe("LOOP 10.0.4.1: FSM Reliability Acceptance Suite", () => {
     await app.ready();
 
     // Retrieve seeded organization and template
-    const orgRes = await app.inject({
-      method: "GET",
-      url: "/api/v1/organizations",
-    });
-    const { organizations } = JSON.parse(orgRes.body);
-    orgId = organizations[0].id;
+    const acme = await getSeededAcmeAuth(app, "priya@acme.corp");
+    orgId = acme.orgId;
+    adminToken = acme.token;
 
     const tmplRes = await app.inject({
       method: "GET",
       url: `/api/v1/templates?organizationId=${orgId}`,
+      headers: { authorization: `Bearer ${adminToken}` },
     });
     const { templates } = JSON.parse(tmplRes.body);
     templateId = templates[0].id;
-
-    const authRes = await app.inject({
-      method: "POST",
-      url: "/api/v1/auth/token",
-      payload: { organizationId: orgId, email: "priya@acme.corp" },
-    });
-    adminToken = JSON.parse(authRes.body).token;
 
     // Use authoritative app services
     sessionService = (app as any).sessionService;
@@ -98,6 +90,7 @@ describe("LOOP 10.0.4.1: FSM Reliability Acceptance Suite", () => {
       invitation,
       sessionBootstrap,
       sessionId: sessionBootstrap.sessionId as string,
+      candidateToken: sessionBootstrap.candidateToken as string,
     };
   }
 
@@ -249,7 +242,7 @@ describe("LOOP 10.0.4.1: FSM Reliability Acceptance Suite", () => {
   // 2. Atomic Autosave Guards Verification
   // ==========================================================================
   it("Criterion 2 [Atomic Autosave Guards]: strictly rejects workspace writes when session is not in ACTIVE state", async () => {
-    const { sessionId } = await createCandidateSession("autosave_guard@test.com", "Autosave Candidate");
+    const { sessionId, candidateToken } = await createCandidateSession("autosave_guard@test.com", "Autosave Candidate");
 
     // 1. In ACTIVE state, autosaves persist and increment revision
     const activeUpdate = await sessionService.updateWorkspaceCodeAsync(sessionId, {
@@ -298,6 +291,7 @@ describe("LOOP 10.0.4.1: FSM Reliability Acceptance Suite", () => {
     const httpRes = await app.inject({
       method: "PATCH",
       url: `/api/v1/sessions/${sessionId}/workspace`,
+      headers: { Authorization: `Bearer ${candidateToken}` },
       payload: {
         code: "export function lateHack() { return 999; }",
         baseRevision: 1,

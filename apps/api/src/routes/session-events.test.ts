@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach } from "vitest";
 import { buildApp } from "../app.js";
 import type { FastifyInstance } from "fastify";
 import type { AppConfig } from "../config.js";
+import { getSeededAcmeAuth } from "../test-helpers/auth-helper.js";
 
 const testConfig: AppConfig = {
   PORT: 4006,
@@ -20,15 +21,12 @@ describe("Session Event & Evidence Collection Routes (Task 13)", () => {
   });
 
   async function createTestSession() {
-    // 1. Get seeded org and template
-    const orgRes = await app.inject({ method: "GET", url: "/api/v1/organizations" });
-    const { organizations } = JSON.parse(orgRes.body);
-    const orgId = organizations[0]?.id;
-    expect(orgId).toBeDefined();
+    const { orgId, token: interviewerToken } = await getSeededAcmeAuth(app, "priya@acme.corp");
 
     const tmplRes = await app.inject({
       method: "GET",
       url: `/api/v1/templates?organizationId=${orgId}`,
+      headers: { authorization: `Bearer ${interviewerToken}` },
     });
     const { templates } = JSON.parse(tmplRes.body);
     const templateId = templates[0]?.id;
@@ -38,6 +36,7 @@ describe("Session Event & Evidence Collection Routes (Task 13)", () => {
     const sessRes = await app.inject({
       method: "POST",
       url: "/api/v1/sessions",
+      headers: { authorization: `Bearer ${interviewerToken}` },
       payload: {
         organizationId: orgId,
         templateId,
@@ -47,14 +46,6 @@ describe("Session Event & Evidence Collection Routes (Task 13)", () => {
       },
     });
     const session = JSON.parse(sessRes.body);
-
-    // 3. Login as interviewer to issue candidate token
-    const interviewerRes = await app.inject({
-      method: "POST",
-      url: "/api/v1/auth/token",
-      payload: { organizationId: orgId, email: "priya@acme.corp" },
-    });
-    const { token: interviewerToken } = JSON.parse(interviewerRes.body);
 
     const tokenRes = await app.inject({
       method: "POST",
@@ -71,12 +62,7 @@ describe("Session Event & Evidence Collection Routes (Task 13)", () => {
     const { token: candidateToken } = JSON.parse(tokenRes.body);
 
     // 4. Issue reviewer auth token
-    const revTokenRes = await app.inject({
-      method: "POST",
-      url: "/api/v1/auth/token",
-      payload: { organizationId: orgId, email: "marcus@acme.corp" },
-    });
-    const { token: reviewerToken } = JSON.parse(revTokenRes.body);
+    const { token: reviewerToken } = await getSeededAcmeAuth(app, "marcus@acme.corp");
 
     return { orgId, templateId, session, candidateToken, reviewerToken, interviewerToken };
   }
@@ -195,6 +181,7 @@ describe("Session Event & Evidence Collection Routes (Task 13)", () => {
     const attackerRes = await app.inject({
       method: "POST",
       url: "/api/v1/sessions",
+      headers: { Authorization: `Bearer ${interviewerToken}` },
       payload: {
         organizationId: orgId,
         templateId,
@@ -233,9 +220,11 @@ describe("Session Event & Evidence Collection Routes (Task 13)", () => {
   });
 
   it("returns 404 when posting events to non-existent session", async () => {
+    const { interviewerToken } = await createTestSession();
     const res = await app.inject({
       method: "POST",
       url: "/api/v1/sessions/sess_non_existent_12345/events",
+      headers: { Authorization: `Bearer ${interviewerToken}` },
       payload: {
         events: [{ sequenceNumber: 1, type: "session_started", payload: {} }],
       },

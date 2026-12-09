@@ -161,4 +161,36 @@ describe("Runner Server & Token Authentication (LOOP 9.1)", () => {
       if (prevAlt !== undefined) process.env.CODE_RUNNER_AUTH_TOKEN = prevAlt;
     }
   });
+
+  it("LOOP 15.0.2: routes through OciGvisorExecutionProvider and fails closed in strict oci mode when virtualization is blocked", async () => {
+    const appStrictOci = await buildRunnerServer({
+      allowUnauthenticated: true,
+      executionMode: "oci",
+    });
+    await appStrictOci.ready();
+    try {
+      const env = await appStrictOci.inject({ method: "GET", url: "/environment" });
+      const envBody = env.json() as { status: string };
+      const res = await appStrictOci.inject({
+        method: "POST",
+        url: "/validate",
+        payload: {
+          code: "export const x = 1;",
+          testCode: "test('ok', () => { if (x !== 1) throw new Error('fail'); });",
+          language: "typescript",
+          timeoutMs: 5000,
+          memoryLimitMb: 128,
+        },
+      });
+      expect(res.statusCode).toBe(200);
+      const body = res.json() as { success: boolean; passed: boolean; stderr: string };
+      if (envBody.status === "blocked") {
+        expect(body.success).toBe(false);
+        expect(body.passed).toBe(false);
+        expect(body.stderr).toContain("OCI_EXECUTION_BLOCKED");
+      }
+    } finally {
+      await appStrictOci.close();
+    }
+  });
 });

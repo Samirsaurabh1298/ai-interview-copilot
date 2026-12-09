@@ -3,6 +3,7 @@ import zlib from "node:zlib";
 import { buildApp } from "../app.js";
 import { loadConfig } from "../config.js";
 import type { FastifyInstance } from "fastify";
+import { getProvisioningHeaders } from "../test-helpers/auth-helper.js";
 
 // Low-level pure test helper to generate deterministic ZIP binary buffers
 interface ZipFileEntrySpec {
@@ -109,6 +110,7 @@ describe("LOOP 9 — Repository ZIP Archive Ingestion & Security Hardening", () 
     const orgRes = await app.inject({
       method: "POST",
       url: "/api/v1/organizations",
+      headers: getProvisioningHeaders(app),
       payload: {
         name: "Acme Zip Import Corp",
         ownerEmail: "owner@zipimport.corp",
@@ -117,10 +119,18 @@ describe("LOOP 9 — Repository ZIP Archive Ingestion & Security Hardening", () 
     });
     const testOrg = orgRes.json().organization;
 
+    const ownerTokenRes = await app.inject({
+      method: "POST",
+      url: "/api/v1/auth/token",
+      payload: { organizationId: testOrg.id, email: "owner@zipimport.corp" },
+    });
+    const ownerToken = ownerTokenRes.json().token;
+
     // 2. Add Admin member
     await app.inject({
       method: "POST",
       url: `/api/v1/organizations/${testOrg.id}/members`,
+      headers: { authorization: `Bearer ${ownerToken}` },
       payload: { name: "Admin Eve", email: "eve@zipimport.corp", role: "admin" },
     });
 

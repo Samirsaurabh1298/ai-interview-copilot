@@ -13,6 +13,7 @@ import {
 import { buildApp } from "../app.js";
 import { loadConfig } from "../config.js";
 import { DefensePromptsService } from "../services/defense-prompts.js";
+import { getProvisioningHeaders } from "../test-helpers/auth-helper.js";
 
 describe("LOOP 13.0.2: Dynamic Diff-Anchored Defense Prompts", () => {
   let app: FastifyInstance;
@@ -33,6 +34,7 @@ describe("LOOP 13.0.2: Dynamic Diff-Anchored Defense Prompts", () => {
     const orgARes = await app.inject({
       method: "POST",
       url: "/api/v1/organizations",
+      headers: getProvisioningHeaders(app),
       payload: {
         name: "Defense Prompts Org A",
         slug: "defense-prompts-a-" + Date.now(),
@@ -54,6 +56,7 @@ describe("LOOP 13.0.2: Dynamic Diff-Anchored Defense Prompts", () => {
     const orgBRes = await app.inject({
       method: "POST",
       url: "/api/v1/organizations",
+      headers: getProvisioningHeaders(app),
       payload: {
         name: "Defense Prompts Org B",
         slug: "defense-prompts-b-" + Date.now(),

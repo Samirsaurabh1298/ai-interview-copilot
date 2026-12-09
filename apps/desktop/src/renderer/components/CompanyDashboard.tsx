@@ -273,9 +273,18 @@ export const CompanyDashboard: React.FC<CompanyDashboardProps> = ({
 
   const [activePersona, setActivePersona] = useState<OrganizationMember | null>(null);
   const [activeAuthUser, setActiveAuthUser] = useState<AuthUserContext | null>(null);
-  const [activeJwtToken, setActiveJwtToken] = useState<string | null>(null);
+  const [activeJwtToken, setActiveJwtToken] = useState<string | null>(() =>
+    ApiClient.getAuthToken()
+  );
 
-  const [isLoading, setIsLoading] = useState(true);
+  // LOOP 15.0.1: Zero-Trust Workspace Sign-In State
+  const [loginOrgId, setLoginOrgId] = useState("org_acme_default");
+  const [loginEmail, setLoginEmail] = useState("lead@acme.corp");
+  const [magicLinkTokenInput, setMagicLinkTokenInput] = useState("");
+  const [magicLinkNotice, setMagicLinkNotice] = useState<string | null>(null);
+  const [isSigningIn, setIsSigningIn] = useState(false);
+
+  const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -331,10 +340,25 @@ export const CompanyDashboard: React.FC<CompanyDashboardProps> = ({
   const [candidateExpiresDays, setCandidateExpiresDays] = useState(7);
   const [generatedInviteUrl, setGeneratedInviteUrl] = useState<string | null>(null);
 
-  // Load organizations on mount
+  // Load organizations when authenticated
   useEffect(() => {
-    loadOrganizations();
-  }, []);
+    const token = activeJwtToken || ApiClient.getAuthToken();
+    if (token) {
+      ApiClient.setAuthToken(token);
+      if (!activeAuthUser) {
+        ApiClient.verifyToken(token)
+          .then((res) => setActiveAuthUser(res.user))
+          .catch(() => {
+            ApiClient.setAuthToken(null);
+            setActiveJwtToken(null);
+            setActiveAuthUser(null);
+          });
+      }
+      loadOrganizations();
+    } else {
+      setIsLoading(false);
+    }
+  }, [activeJwtToken]);
 
   // When selectedOrg changes, load its data
   useEffect(() => {
@@ -913,6 +937,7 @@ export const CompanyDashboard: React.FC<CompanyDashboardProps> = ({
     try {
       setError(null);
       const auth = await ApiClient.loginMember(selectedOrg.id, member.email);
+      ApiClient.setAuthToken(auth.token);
       setActiveAuthUser(auth.user);
       setActivePersona(member);
       setActiveJwtToken(auth.token);
@@ -921,6 +946,72 @@ export const CompanyDashboard: React.FC<CompanyDashboardProps> = ({
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Failed to authenticate persona");
     }
+  };
+
+  const handleRequestMagicLink = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!loginOrgId.trim() || !loginEmail.trim()) return;
+    try {
+      setIsSigningIn(true);
+      setError(null);
+      const res = await ApiClient.requestMagicLink(loginOrgId.trim(), loginEmail.trim());
+      if (res.debugToken) {
+        setMagicLinkTokenInput(res.debugToken);
+        setMagicLinkNotice("One-time magic link issued (dev preview token pre-filled below). Click Verify & Sign In.");
+      } else {
+        setMagicLinkNotice("One-time magic link sent to your work email. Paste the verification token below.");
+      }
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Failed to request magic link");
+    } finally {
+      setIsSigningIn(false);
+    }
+  };
+
+  const handleVerifyMagicLink = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!magicLinkTokenInput.trim()) return;
+    try {
+      setIsSigningIn(true);
+      setError(null);
+      const auth = await ApiClient.verifyMagicLink(magicLinkTokenInput.trim());
+      ApiClient.setAuthToken(auth.token);
+      setActiveAuthUser(auth.user);
+      setActiveJwtToken(auth.token);
+      setMagicLinkTokenInput("");
+      setMagicLinkNotice(null);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Magic link verification failed");
+    } finally {
+      setIsSigningIn(false);
+    }
+  };
+
+  const handleDevSignIn = async () => {
+    if (!loginOrgId.trim() || !loginEmail.trim()) return;
+    try {
+      setIsSigningIn(true);
+      setError(null);
+      const auth = await ApiClient.loginMember(loginOrgId.trim(), loginEmail.trim());
+      ApiClient.setAuthToken(auth.token);
+      setActiveAuthUser(auth.user);
+      setActiveJwtToken(auth.token);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Dev sign-in failed (may be disabled in production/pilot)");
+    } finally {
+      setIsSigningIn(false);
+    }
+  };
+
+  const handleSignOut = () => {
+    ApiClient.setAuthToken(null);
+    setActiveJwtToken(null);
+    setActiveAuthUser(null);
+    setActivePersona(null);
+    setOrganizations([]);
+    setSelectedOrg(null);
+    setTemplates([]);
+    setSelectedTemplate(null);
   };
 
   const handleCopy = (text: string, key: string) => {
@@ -1124,6 +1215,116 @@ describe("useDebouncedFetch verification suite", () => {
         return "bg-slate-100 text-slate-800 border-slate-200 dark:bg-gray-800 dark:text-gray-300 dark:border-gray-700";
     }
   };
+
+  if (!activeJwtToken) {
+    const isProdBuild = Boolean((import.meta as unknown as { env?: { PROD?: boolean } }).env?.PROD);
+    return (
+      <div className="flex-1 flex items-center justify-center bg-slate-50 dark:bg-[#090d16] p-6 overflow-y-auto">
+        <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-[#0d131f] p-6 shadow-lg space-y-5">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-indigo-50 dark:bg-indigo-900/30 border border-indigo-200 dark:border-indigo-700/50 flex items-center justify-center text-indigo-600 dark:text-indigo-400">
+              <Shield className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                Company Workspace Sign-In
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-gray-400">
+                Authenticate via single-use magic link to manage assessments & scorecards
+              </p>
+            </div>
+          </div>
+
+          {error && (
+            <div className="p-3 rounded-lg border border-rose-300 dark:border-rose-500/30 bg-rose-50 dark:bg-rose-950/20 text-rose-700 dark:text-rose-300 text-xs flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 text-rose-500" />
+              <span>{error}</span>
+            </div>
+          )}
+
+          {magicLinkNotice && (
+            <div className="p-3 rounded-lg border border-emerald-300 dark:border-emerald-500/30 bg-emerald-50 dark:bg-emerald-950/20 text-emerald-700 dark:text-emerald-300 text-xs flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-500" />
+              <span>{magicLinkNotice}</span>
+            </div>
+          )}
+
+          <form onSubmit={handleRequestMagicLink} className="space-y-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-gray-300 mb-1">
+                Organization ID
+              </label>
+              <input
+                type="text"
+                value={loginOrgId}
+                onChange={(e) => setLoginOrgId(e.target.value)}
+                placeholder="org_acme_default"
+                className="w-full rounded-lg border border-slate-300 dark:border-gray-700 bg-white dark:bg-gray-900 px-3 py-2 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-gray-300 mb-1">
+                Work Email
+              </label>
+              <input
+                type="email"
+                value={loginEmail}
+                onChange={(e) => setLoginEmail(e.target.value)}
+                placeholder="lead@acme.corp"
+                className="w-full rounded-lg border border-slate-300 dark:border-gray-700 bg-white dark:bg-gray-900 px-3 py-2 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={isSigningIn}
+              className="w-full flex items-center justify-center gap-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 px-4 py-2.5 text-xs font-bold text-white shadow-xs transition-all cursor-pointer"
+            >
+              <Mail className="w-4 h-4" />
+              <span>{isSigningIn ? "Sending..." : "Send Magic Login Link"}</span>
+            </button>
+          </form>
+
+          {magicLinkTokenInput && (
+            <form onSubmit={handleVerifyMagicLink} className="pt-3 border-t border-slate-200 dark:border-gray-800 space-y-2.5">
+              <label className="block text-xs font-semibold text-slate-700 dark:text-gray-300">
+                Verification Token
+              </label>
+              <input
+                type="text"
+                value={magicLinkTokenInput}
+                onChange={(e) => setMagicLinkTokenInput(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 dark:border-gray-700 bg-slate-50 dark:bg-gray-900 px-3 py-2 text-xs font-mono text-slate-900 dark:text-white"
+              />
+              <button
+                type="submit"
+                disabled={isSigningIn}
+                className="w-full flex items-center justify-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 px-4 py-2.5 text-xs font-bold text-white transition-all cursor-pointer"
+              >
+                <Key className="w-4 h-4" />
+                <span>Verify & Sign In</span>
+              </button>
+            </form>
+          )}
+
+          {!isProdBuild && (
+            <div className="pt-3 border-t border-slate-200 dark:border-gray-800 flex items-center justify-between">
+              <span className="text-[11px] text-slate-500 dark:text-gray-400">
+                Local Dev Mode
+              </span>
+              <button
+                type="button"
+                onClick={handleDevSignIn}
+                disabled={isSigningIn}
+                className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+              >
+                Quick Dev Sign-In
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   if (isStudioOpen && selectedOrg) {
     return (
@@ -1414,6 +1615,12 @@ describe("useDebouncedFetch verification suite", () => {
                 {m.role.toUpperCase()}
               </button>
             ))}
+            <button
+              onClick={handleSignOut}
+              className="ml-2 px-2 py-1 rounded text-[11px] font-medium text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-900/50 hover:bg-rose-50 dark:hover:bg-rose-950/30"
+            >
+              Sign Out
+            </button>
           </div>
         )}
       </div>

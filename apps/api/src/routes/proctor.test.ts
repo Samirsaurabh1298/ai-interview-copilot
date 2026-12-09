@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach } from "vitest";
 import { buildApp } from "../app.js";
 import type { FastifyInstance } from "fastify";
 import type { AppConfig } from "../config.js";
+import { getSeededAcmeAuth } from "../test-helpers/auth-helper.js";
 
 const testConfig: AppConfig = {
   PORT: 4008,
@@ -20,13 +21,12 @@ describe("Proctor Controls & Incident Handling Routes (Task 15)", () => {
   });
 
   async function createTestSession() {
-    const orgRes = await app.inject({ method: "GET", url: "/api/v1/organizations" });
-    const { organizations } = JSON.parse(orgRes.body);
-    const orgId = organizations[0]?.id;
+    const { orgId, token: interviewerToken } = await getSeededAcmeAuth(app, "priya@acme.corp");
 
     const tmplRes = await app.inject({
       method: "GET",
       url: `/api/v1/templates?organizationId=${orgId}`,
+      headers: { authorization: `Bearer ${interviewerToken}` },
     });
     const { templates } = JSON.parse(tmplRes.body);
     const templateId = templates[0]?.id;
@@ -34,6 +34,7 @@ describe("Proctor Controls & Incident Handling Routes (Task 15)", () => {
     const sessRes = await app.inject({
       method: "POST",
       url: "/api/v1/sessions",
+      headers: { authorization: `Bearer ${interviewerToken}` },
       payload: {
         organizationId: orgId,
         templateId,
@@ -43,14 +44,6 @@ describe("Proctor Controls & Incident Handling Routes (Task 15)", () => {
       },
     });
     const session = JSON.parse(sessRes.body);
-
-    // Login as interviewer
-    const interviewerRes = await app.inject({
-      method: "POST",
-      url: "/api/v1/auth/token",
-      payload: { organizationId: orgId, email: "priya@acme.corp" },
-    });
-    const { token: interviewerToken } = JSON.parse(interviewerRes.body);
 
     // Issue candidate token
     const tokenRes = await app.inject({

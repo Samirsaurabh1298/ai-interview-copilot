@@ -7,6 +7,7 @@ import type { SubmissionService } from "./submission.js";
 import type { CandidateInvitationService } from "./invitation.js";
 import type { SessionExpiryProcessor } from "./session-expiry-processor.js";
 import type { SessionEventsService } from "./session-events.js";
+import { getSeededAcmeAuth } from "../test-helpers/auth-helper.js";
 
 const testConfig: AppConfig = {
   ...loadConfig(),
@@ -40,24 +41,17 @@ describe("LOOP 10.0.3: Server-Authoritative Assessment Expiry & Finalization Rel
     eventsService = (app as any).sessionService.eventsService;
 
     // Retrieve default organization & template
-    const orgRes = await app.inject({ method: "GET", url: "/api/v1/organizations" });
-    const { organizations } = JSON.parse(orgRes.body);
-    orgId = organizations[0].id;
+    const acme = await getSeededAcmeAuth(app, "priya@acme.corp");
+    orgId = acme.orgId;
+    interviewerToken = acme.token;
 
     const tmplRes = await app.inject({
       method: "GET",
       url: `/api/v1/templates?organizationId=${orgId}`,
+      headers: { authorization: `Bearer ${interviewerToken}` },
     });
     const { templates } = JSON.parse(tmplRes.body);
     templateId = templates[0].id;
-
-    // Login as interviewer to create invitations
-    const authRes = await app.inject({
-      method: "POST",
-      url: "/api/v1/auth/token",
-      payload: { organizationId: orgId, email: "priya@acme.corp" },
-    });
-    interviewerToken = JSON.parse(authRes.body).token;
   });
 
   afterEach(async () => {
@@ -92,6 +86,7 @@ describe("LOOP 10.0.3: Server-Authoritative Assessment Expiry & Finalization Rel
       invitation,
       sessionBootstrap,
       sessionId: sessionBootstrap.sessionId as string,
+      candidateToken: sessionBootstrap.candidateToken as string,
     };
   }
 
@@ -109,13 +104,14 @@ describe("LOOP 10.0.3: Server-Authoritative Assessment Expiry & Finalization Rel
 
   // Criterion 2: Automatic finalization from the last persisted snapshot
   it("Criterion 2: automatically finalizes session from last persisted snapshot when candidate disappears", async () => {
-    const { sessionId, invitation } = await createCandidateSession("Offline Candidate", "offline@test.com");
+    const { sessionId, candidateToken } = await createCandidateSession("Offline Candidate", "offline@test.com");
 
     // Candidate made progress and saved a snapshot, then disconnected/closed browser
     const snapshotCode = "export function solveSupportQueue() { return 'saved progress'; }";
     await app.inject({
       method: "PATCH",
       url: `/api/v1/sessions/${sessionId}/workspace`,
+      headers: { Authorization: `Bearer ${candidateToken}` },
       payload: { code: snapshotCode, baseRevision: 0, clientMutationId: "mut_expiry_c2" },
     });
 
@@ -150,7 +146,7 @@ describe("LOOP 10.0.3: Server-Authoritative Assessment Expiry & Finalization Rel
 
   // Criterion 3: No post-deadline candidate edits
   it("Criterion 3: strictly rejects candidate code edits after session duration expires (HTTP 410)", async () => {
-    const { sessionId } = await createCandidateSession("Late Candidate", "late@test.com");
+    const { sessionId, candidateToken } = await createCandidateSession("Late Candidate", "late@test.com");
 
     // Set expiry in the past
     const session = sessionService.getSession(sessionId);
@@ -160,6 +156,7 @@ describe("LOOP 10.0.3: Server-Authoritative Assessment Expiry & Finalization Rel
     const patchRes = await app.inject({
       method: "PATCH",
       url: `/api/v1/sessions/${sessionId}/workspace`,
+      headers: { Authorization: `Bearer ${candidateToken}` },
       payload: { code: "export const maliciousLateCode = true;", baseRevision: 0, clientMutationId: "mut_expiry_c3" },
     });
 
@@ -171,12 +168,13 @@ describe("LOOP 10.0.3: Server-Authoritative Assessment Expiry & Finalization Rel
 
   // Criterion 4 & 9: Atomic, idempotent submission & simultaneous client/server submission
   it("Criterion 4 & 9: handles simultaneous client and server submission atomically without duplicate records", async () => {
-    const { sessionId } = await createCandidateSession("Racer Candidate", "racer@test.com");
+    const { sessionId, candidateToken } = await createCandidateSession("Racer Candidate", "racer@test.com");
 
     const candidateFinalCode = "export function solve() { return 'candidate submission'; }";
     await app.inject({
       method: "PATCH",
       url: `/api/v1/sessions/${sessionId}/workspace`,
+      headers: { Authorization: `Bearer ${candidateToken}` },
       payload: { code: candidateFinalCode, baseRevision: 0, clientMutationId: "mut_expiry_c4" },
     });
 
@@ -208,7 +206,7 @@ describe("LOOP 10.0.3: Server-Authoritative Assessment Expiry & Finalization Rel
 
   // Criterion 9: Duplicate rapid submission requests return identical 200 responses
   it("Criterion 9: handles rapid duplicate HTTP submit requests idempotently", async () => {
-    const { sessionId } = await createCandidateSession("Rapid Clicker", "rapid@test.com");
+    const { sessionId, candidateToken } = await createCandidateSession("Rapid Clicker", "rapid@test.com");
 
     const payload = {
       finalCode: "export function handleTriage() { return 42; }",
@@ -217,11 +215,11 @@ describe("LOOP 10.0.3: Server-Authoritative Assessment Expiry & Finalization Rel
 
     // Fire 5 concurrent submit requests
     const responses = await Promise.all([
-      app.inject({ method: "POST", url: `/api/v1/sessions/${sessionId}/submit`, payload }),
-      app.inject({ method: "POST", url: `/api/v1/sessions/${sessionId}/submit`, payload }),
-      app.inject({ method: "POST", url: `/api/v1/sessions/${sessionId}/submit`, payload }),
-      app.inject({ method: "POST", url: `/api/v1/sessions/${sessionId}/submit`, payload }),
-      app.inject({ method: "POST", url: `/api/v1/sessions/${sessionId}/submit`, payload }),
+      app.inject({ method: "POST", url: `/api/v1/sessions/${sessionId}/submit`, headers: { Authorization: `Bearer ${candidateToken}` }, payload }),
+      app.inject({ method: "POST", url: `/api/v1/sessions/${sessionId}/submit`, headers: { Authorization: `Bearer ${candidateToken}` }, payload }),
+      app.inject({ method: "POST", url: `/api/v1/sessions/${sessionId}/submit`, headers: { Authorization: `Bearer ${candidateToken}` }, payload }),
+      app.inject({ method: "POST", url: `/api/v1/sessions/${sessionId}/submit`, headers: { Authorization: `Bearer ${candidateToken}` }, payload }),
+      app.inject({ method: "POST", url: `/api/v1/sessions/${sessionId}/submit`, headers: { Authorization: `Bearer ${candidateToken}` }, payload }),
     ]);
 
     // All must succeed with 200 OK
@@ -243,11 +241,12 @@ describe("LOOP 10.0.3: Server-Authoritative Assessment Expiry & Finalization Rel
 
   // Criterion 5: Timer reconciliation using server time
   it("Criterion 5: reconciles client timer using server-authoritative heartbeat and timestamp", async () => {
-    const { sessionId } = await createCandidateSession("Timer Candidate", "timer@test.com");
+    const { sessionId, candidateToken } = await createCandidateSession("Timer Candidate", "timer@test.com");
 
     const hbRes = await app.inject({
       method: "GET",
       url: `/api/v1/sessions/${sessionId}/heartbeat`,
+      headers: { Authorization: `Bearer ${candidateToken}` },
     });
     expect(hbRes.statusCode).toBe(200);
     const hb = JSON.parse(hbRes.body);
@@ -262,12 +261,13 @@ describe("LOOP 10.0.3: Server-Authoritative Assessment Expiry & Finalization Rel
 
   // Criterion 6: Recovery after API restart
   it("Criterion 6: recovers expired sessions and finalizes them on startup sweep after API restart", async () => {
-    const { sessionId } = await createCandidateSession("Reboot Candidate", "reboot@test.com");
+    const { sessionId, candidateToken } = await createCandidateSession("Reboot Candidate", "reboot@test.com");
 
     // Candidate had saved code
     await app.inject({
       method: "PATCH",
       url: `/api/v1/sessions/${sessionId}/workspace`,
+      headers: { Authorization: `Bearer ${candidateToken}` },
       payload: { code: "export function rebootProof() { return true; }", baseRevision: 0, clientMutationId: "mut_expiry_c6" },
     });
 
@@ -287,7 +287,7 @@ describe("LOOP 10.0.3: Server-Authoritative Assessment Expiry & Finalization Rel
 
   // Criterion 7: Correct handling of offline candidates and network grace periods
   it("Criterion 7: honors network grace period before triggering server auto-finalization", async () => {
-    const { sessionId } = await createCandidateSession("Grace Candidate", "grace@test.com");
+    const { sessionId, candidateToken } = await createCandidateSession("Grace Candidate", "grace@test.com");
 
     const session = sessionService.getSession(sessionId);
     session.gracePeriodSeconds = 60;
@@ -298,6 +298,7 @@ describe("LOOP 10.0.3: Server-Authoritative Assessment Expiry & Finalization Rel
     const hbRes = await app.inject({
       method: "GET",
       url: `/api/v1/sessions/${sessionId}/heartbeat`,
+      headers: { Authorization: `Bearer ${candidateToken}` },
     });
     const hb = JSON.parse(hbRes.body);
     expect(hb.isExpired).toBe(true);
@@ -312,6 +313,7 @@ describe("LOOP 10.0.3: Server-Authoritative Assessment Expiry & Finalization Rel
     const submitRes = await app.inject({
       method: "POST",
       url: `/api/v1/sessions/${sessionId}/submit`,
+      headers: { Authorization: `Bearer ${candidateToken}` },
       payload: {
         finalCode: "export function solvedInGracePeriod() { return true; }",
         technicalExplanation: "Submitted during network grace window.",
@@ -355,13 +357,14 @@ describe("LOOP 10.0.3: Server-Authoritative Assessment Expiry & Finalization Rel
   // Criterion 10: Browser-level end-to-end scenarios (refresh, browser closure, disconnection, timeout)
   describe("Criterion 10: End-to-end lifecycle and browser event simulations", () => {
     it("Scenario A: Candidate refreshes browser tab halfway through attempt", async () => {
-      const { sessionId, invitation } = await createCandidateSession("Refresher", "refresh@test.com");
+      const { sessionId, invitation, candidateToken } = await createCandidateSession("Refresher", "refresh@test.com");
 
       // Autosaved mid-way progress
       const codeMidway = "export function midwayWork() { return 100; }";
       await app.inject({
         method: "PATCH",
         url: `/api/v1/sessions/${sessionId}/workspace`,
+        headers: { Authorization: `Bearer ${candidateToken}` },
         payload: { code: codeMidway, baseRevision: 0, clientMutationId: "mut_expiry_scen_a" },
       });
 
@@ -382,19 +385,21 @@ describe("LOOP 10.0.3: Server-Authoritative Assessment Expiry & Finalization Rel
       const getSessionRes = await app.inject({
         method: "GET",
         url: `/api/v1/sessions/${sessionId}`,
+        headers: { Authorization: `Bearer ${candidateToken}` },
       });
       const sessionData = JSON.parse(getSessionRes.body);
       expect(sessionData.workspaceSnapshot.currentCode).toBe(codeMidway);
     });
 
     it("Scenario B: Candidate browser abruptly closes and never returns", async () => {
-      const { sessionId, invitation } = await createCandidateSession("Disappearing", "disappear@test.com");
+      const { sessionId, invitation, candidateToken } = await createCandidateSession("Disappearing", "disappear@test.com");
 
       // Candidate worked for 10 minutes and had an autosave
       const lastSavedCode = "export function beforeLaptopDied() { return 'saved in db'; }";
       await app.inject({
         method: "PATCH",
         url: `/api/v1/sessions/${sessionId}/workspace`,
+        headers: { Authorization: `Bearer ${candidateToken}` },
         payload: { code: lastSavedCode, baseRevision: 0, clientMutationId: "mut_expiry_scen_b" },
       });
 
@@ -425,7 +430,7 @@ describe("LOOP 10.0.3: Server-Authoritative Assessment Expiry & Finalization Rel
     });
 
     it("Scenario C: Disconnection at deadline followed by reconnection attempts", async () => {
-      const { sessionId } = await createCandidateSession("Disconnected", "disc@test.com");
+      const { sessionId, candidateToken } = await createCandidateSession("Disconnected", "disc@test.com");
 
       // Hard expire
       const session = sessionService.getSession(sessionId);
@@ -437,6 +442,7 @@ describe("LOOP 10.0.3: Server-Authoritative Assessment Expiry & Finalization Rel
       const postExpiryPatch = await app.inject({
         method: "PATCH",
         url: `/api/v1/sessions/${sessionId}/workspace`,
+        headers: { Authorization: `Bearer ${candidateToken}` },
         payload: { code: "new code", baseRevision: 0, clientMutationId: "mut_expiry_scen_c" },
       });
       expect([409, 410]).toContain(postExpiryPatch.statusCode);
@@ -445,6 +451,7 @@ describe("LOOP 10.0.3: Server-Authoritative Assessment Expiry & Finalization Rel
       const hbRes = await app.inject({
         method: "GET",
         url: `/api/v1/sessions/${sessionId}/heartbeat`,
+        headers: { Authorization: `Bearer ${candidateToken}` },
       });
       const hb = JSON.parse(hbRes.body);
       expect(["SUBMITTED", "submitted"]).toContain(hb.status);

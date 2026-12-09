@@ -1,14 +1,11 @@
 import type { FastifyPluginAsync } from "fastify";
 import {
   SubmitReviewerEvaluationRequestSchema,
+  type AuthUserContext,
 } from "@ai-copilot/contracts";
 import type { CalibrationService } from "../services/calibration.js";
 import type { AuthService } from "../services/auth.js";
-import {
-  TenantAccessDeniedError,
-  AuthorizationError,
-  isTenantOrAuthForbiddenError,
-} from "../services/auth.js";
+import { isTenantOrAuthForbiddenError } from "../services/auth.js";
 import type { AssessmentSessionService } from "../services/session.js";
 import { SessionNotFoundError } from "../services/session.js";
 
@@ -18,6 +15,21 @@ export const calibrationRoutes: FastifyPluginAsync<{
   sessionService?: AssessmentSessionService;
 }> = async (fastify, opts) => {
   const { calibrationService, authService, sessionService } = opts;
+
+  function authorizeEvaluator(request: { auth?: AuthUserContext }, sessionId: string): AuthUserContext {
+    const auth = request.auth;
+    if (!auth) {
+      throw new Error("UNAUTHORIZED");
+    }
+    if (authService) {
+      authService.assertCompanyMember(auth);
+      if (sessionService) {
+        const session = sessionService.getSession(sessionId);
+        authService.assertTenantAccess(auth, session.organizationId);
+      }
+    }
+    return auth;
+  }
 
   // 1. Submit or update Reviewer Evaluation (Blind Scoring)
   fastify.post("/:sessionId/evaluations", async (request, reply) => {
@@ -32,15 +44,8 @@ export const calibrationRoutes: FastifyPluginAsync<{
       });
     }
 
-    if (!authService || !request.headers.authorization) {
-      return reply.status(401).send({
-        error: "UNAUTHORIZED",
-        message: "Authentication header required to evaluate submissions",
-      });
-    }
-
     try {
-      const auth = authService.parseAuthHeader(request.headers.authorization);
+      const auth = authorizeEvaluator(request as { auth?: AuthUserContext }, sessionId);
       if (!["owner", "admin", "interviewer", "reviewer"].includes(auth.role)) {
         return reply.status(403).send({
           error: "FORBIDDEN",
@@ -48,14 +53,12 @@ export const calibrationRoutes: FastifyPluginAsync<{
         });
       }
 
-      if (sessionService) {
-        const session = sessionService.getSession(sessionId);
-        authService.assertTenantAccess(auth, session.organizationId);
-      }
-
       const evaluation = await calibrationService.submitEvaluation(sessionId, auth, parse.data);
       return reply.status(201).send(evaluation);
     } catch (err: unknown) {
+      if (err instanceof Error && err.message === "UNAUTHORIZED") {
+        return reply.status(401).send({ error: "UNAUTHORIZED", message: "Authentication required" });
+      }
       if (isTenantOrAuthForbiddenError(err)) {
         return reply.status(403).send({ error: "FORBIDDEN", message: err instanceof Error ? err.message : "Forbidden" });
       }
@@ -72,19 +75,13 @@ export const calibrationRoutes: FastifyPluginAsync<{
     const { sessionId } = request.params as { sessionId: string };
 
     try {
-      let requestingUser = undefined;
-      if (authService && request.headers.authorization) {
-        requestingUser = authService.parseAuthHeader(request.headers.authorization);
-        authService.assertCompanyMember(requestingUser);
-        if (sessionService) {
-          const session = sessionService.getSession(sessionId);
-          authService.assertTenantAccess(requestingUser, session.organizationId);
-        }
-      }
-
+      const requestingUser = authorizeEvaluator(request as { auth?: AuthUserContext }, sessionId);
       const result = await calibrationService.getEvaluations(sessionId, requestingUser);
       return reply.status(200).send(result);
     } catch (err: unknown) {
+      if (err instanceof Error && err.message === "UNAUTHORIZED") {
+        return reply.status(401).send({ error: "UNAUTHORIZED", message: "Authentication required" });
+      }
       if (isTenantOrAuthForbiddenError(err)) {
         return reply.status(403).send({ error: "FORBIDDEN", message: err instanceof Error ? err.message : "Forbidden" });
       }
@@ -101,19 +98,13 @@ export const calibrationRoutes: FastifyPluginAsync<{
     const { sessionId } = request.params as { sessionId: string };
 
     try {
-      let requestingUser = undefined;
-      if (authService && request.headers.authorization) {
-        requestingUser = authService.parseAuthHeader(request.headers.authorization);
-        authService.assertCompanyMember(requestingUser);
-        if (sessionService) {
-          const session = sessionService.getSession(sessionId);
-          authService.assertTenantAccess(requestingUser, session.organizationId);
-        }
-      }
-
+      const requestingUser = authorizeEvaluator(request as { auth?: AuthUserContext }, sessionId);
       const consensus = await calibrationService.getCalibrationConsensus(sessionId, requestingUser);
       return reply.status(200).send(consensus);
     } catch (err: unknown) {
+      if (err instanceof Error && err.message === "UNAUTHORIZED") {
+        return reply.status(401).send({ error: "UNAUTHORIZED", message: "Authentication required" });
+      }
       if (isTenantOrAuthForbiddenError(err)) {
         return reply.status(403).send({ error: "FORBIDDEN", message: err instanceof Error ? err.message : "Forbidden" });
       }
@@ -130,17 +121,13 @@ export const calibrationRoutes: FastifyPluginAsync<{
     const { sessionId } = request.params as { sessionId: string };
 
     try {
-      if (authService && request.headers.authorization) {
-        const auth = authService.parseAuthHeader(request.headers.authorization);
-        if (sessionService) {
-          const session = sessionService.getSession(sessionId);
-          authService.assertTenantAccess(auth, session.organizationId);
-        }
-      }
-
+      authorizeEvaluator(request as { auth?: AuthUserContext }, sessionId);
       const draftScorecard = await calibrationService.generateAiDraftScorecard(sessionId);
       return reply.status(200).send(draftScorecard);
     } catch (err: unknown) {
+      if (err instanceof Error && err.message === "UNAUTHORIZED") {
+        return reply.status(401).send({ error: "UNAUTHORIZED", message: "Authentication required" });
+      }
       if (isTenantOrAuthForbiddenError(err)) {
         return reply.status(403).send({ error: "FORBIDDEN", message: err instanceof Error ? err.message : "Forbidden" });
       }

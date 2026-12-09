@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { buildApp } from "../app.js";
 import { AuthService } from "../services/auth.js";
+import { getProvisioningHeaders } from "../test-helpers/auth-helper.js";
 
 describe("LOOP 10.0.2: Candidate-to-Company Authorization Boundary Verification", () => {
   let app: FastifyInstance;
@@ -39,6 +40,7 @@ describe("LOOP 10.0.2: Candidate-to-Company Authorization Boundary Verification"
     const orgRes = await app.inject({
       method: "POST",
       url: "/api/v1/organizations",
+      headers: getProvisioningHeaders(app),
       payload: {
         name: "Boundary Audit Corp",
         slug: "boundary-audit",

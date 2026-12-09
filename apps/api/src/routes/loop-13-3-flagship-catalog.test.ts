@@ -6,6 +6,7 @@ import { executeCodeInSandbox } from "@ai-copilot/code-runner";
 import { buildApp } from "../app.js";
 import { loadConfig } from "../config.js";
 import { FLAGSHIP_CHALLENGES } from "../seeds/flagship-challenges.js";
+import { getProvisioningHeaders } from "../test-helpers/auth-helper.js";
 
 describe("LOOP 13.0.3: Flagship Multi-File Repository Catalog & Sandbox Verification", () => {
   let app: FastifyInstance;
@@ -34,28 +35,10 @@ describe("LOOP 13.0.3: Flagship Multi-File Repository Catalog & Sandbox Verifica
       expect(spec.flawedJuniorTrap.length).toBeGreaterThan(20);
     }
 
-    // 1. Practice Studio lists all 5 flagship challenges
-    const practiceRes = await app.inject({
-      method: "GET",
-      url: "/api/v1/practice/challenges",
-    });
-    expect(practiceRes.statusCode).toBe(200);
-    const practiceIds = practiceRes.json().challenges.map((c: { id: string }) => c.id);
-    for (const spec of FLAGSHIP_CHALLENGES) {
-      expect(practiceIds).toContain(`chal_${spec.id}`);
-    }
-
-    // 2. Assessment Studio Flagship Catalog + Clone into Org + Hidden Test Scrubbing
-    const flagshipRes = await app.inject({
-      method: "GET",
-      url: "/api/v1/templates/flagship",
-    });
-    expect(flagshipRes.statusCode).toBe(200);
-    expect(flagshipRes.json().total).toBe(5);
-
     const orgRes = await app.inject({
       method: "POST",
       url: "/api/v1/organizations",
+      headers: getProvisioningHeaders(app),
       payload: {
         name: "Flagship Hiring Org",
         slug: "flagship-org-" + Date.now(),
@@ -72,6 +55,30 @@ describe("LOOP 13.0.3: Flagship Multi-File Repository Catalog & Sandbox Verifica
         payload: { organizationId: orgId, email: "owner@flagship.test" },
       })
     ).json().token;
+
+    // 1. Practice Studio lists all 5 flagship challenges (authenticated)
+    const practiceRes = await app.inject({
+      method: "GET",
+      url: "/api/v1/practice/challenges",
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(practiceRes.statusCode).toBe(200);
+    const practiceList = practiceRes.json().challenges as Array<{ id: string; solutionTemplate?: string }>;
+    const practiceIds = practiceList.map((c) => c.id);
+    for (const spec of FLAGSHIP_CHALLENGES) {
+      expect(practiceIds).toContain(`chal_${spec.id}`);
+      const matched = practiceList.find((c) => c.id === `chal_${spec.id}`);
+      expect(matched?.solutionTemplate).toBeUndefined();
+    }
+
+    // 2. Assessment Studio Flagship Catalog + Clone into Org + Hidden Test Scrubbing
+    const flagshipRes = await app.inject({
+      method: "GET",
+      url: "/api/v1/templates/flagship",
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(flagshipRes.statusCode).toBe(200);
+    expect(flagshipRes.json().total).toBe(5);
 
     const cloneRes = await app.inject({
       method: "POST",
@@ -186,6 +193,41 @@ describe("LOOP 13.0.3: Flagship Multi-File Repository Catalog & Sandbox Verifica
         refHiddenRun.passed,
         `Reference hidden tests failed for ${spec.slug}: ${JSON.stringify(refHiddenRun.tests)} | ${refHiddenRun.stderr}`
       ).toBe(true);
+    }
+
+    // Verify Go flagship challenge has real package pool unit tests and fails honestly when starter or missing go compiler
+    const goSpec = FLAGSHIP_CHALLENGES.find((c) => c.language === "go")!;
+    expect(goSpec.verificationTestCode).toContain("func TestExecuteBoundedProcessesAllTasks");
+    expect(goSpec.verificationTestCode).not.toContain("(t *testing.T) {}");
+    expect(goSpec.hiddenTestCode).not.toContain("(t *testing.T) {}");
+
+    const goStarterFiles: Record<string, string> = {};
+    for (const f of goSpec.fileTree) {
+      goStarterFiles[f.path] = f.content;
+    }
+    const goStarterRun = await executeCodeInSandbox({
+      language: "go",
+      code: "",
+      files: goStarterFiles,
+      testCode: goSpec.verificationTestCode,
+      entryTestFile: "pool/dispatcher_test.go",
+      timeoutMs: 10000,
+      memoryLimitMb: 128,
+    });
+    expect(goStarterRun.passed).toBe(false);
+    if (goStarterRun.exitCode === 127) {
+      expect(goStarterRun.stderr).toContain("COMPILER_NOT_FOUND");
+    } else {
+      const goRefRun = await executeCodeInSandbox({
+        language: "go",
+        code: "",
+        files: goSpec.referenceFiles,
+        testCode: goSpec.verificationTestCode,
+        entryTestFile: "pool/dispatcher_test.go",
+        timeoutMs: 10000,
+        memoryLimitMb: 128,
+      });
+      expect(goRefRun.passed).toBe(true);
     }
   }, 60000);
 });

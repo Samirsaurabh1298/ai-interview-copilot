@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { buildApp } from "../app.js";
 import { loadConfig } from "../config.js";
+import { createAuthedTestOrg } from "../test-helpers/auth-helper.js";
 
 describe("Assessment Template Integration Tests", () => {
   let app: FastifyInstance;
@@ -19,11 +20,15 @@ describe("Assessment Template Integration Tests", () => {
   });
 
   it("automatically seeds default Frontend challenge on first query", async () => {
-    const orgId = "org_seed_test_" + Date.now();
+    const { organization, token } = await createAuthedTestOrg(app, {
+      name: "Seed Test Corp",
+      ownerEmail: `seed_${Date.now()}@test.local`,
+    });
 
     const res = await app.inject({
       method: "GET",
-      url: `/api/v1/templates?organizationId=${orgId}`,
+      url: `/api/v1/templates?organizationId=${organization.id}`,
+      headers: { authorization: `Bearer ${token}` },
     });
 
     expect(res.statusCode).toBe(200);
@@ -37,12 +42,17 @@ describe("Assessment Template Integration Tests", () => {
   });
 
   it("creates, updates, and publishes a custom assessment template", async () => {
-    const orgId = "org_custom_test_" + Date.now();
+    const { organization, token } = await createAuthedTestOrg(app, {
+      name: "Custom Test Corp",
+      ownerEmail: `custom_${Date.now()}@test.local`,
+    });
+    const orgId = organization.id;
 
     // 1. Create custom template in draft status
     const createRes = await app.inject({
       method: "POST",
       url: "/api/v1/templates",
+      headers: { authorization: `Bearer ${token}` },
       payload: {
         organizationId: orgId,
         title: "Backend Engineer: Rate Limiter Service",
@@ -69,6 +79,7 @@ describe("Assessment Template Integration Tests", () => {
     const updateRes = await app.inject({
       method: "PATCH",
       url: `/api/v1/templates/${created.id}?organizationId=${orgId}`,
+      headers: { authorization: `Bearer ${token}` },
       payload: {
         title: "Backend Engineer: High-Throughput Rate Limiter",
       },
@@ -82,6 +93,7 @@ describe("Assessment Template Integration Tests", () => {
     const pubRes = await app.inject({
       method: "POST",
       url: `/api/v1/templates/${created.id}/publish?organizationId=${orgId}`,
+      headers: { authorization: `Bearer ${token}` },
     });
 
     expect(pubRes.statusCode).toBe(200);
@@ -90,15 +102,22 @@ describe("Assessment Template Integration Tests", () => {
   });
 
   it("enforces tenant isolation: templates in Org A are invisible to Org B", async () => {
-    const orgA = "org_iso_a_" + Date.now();
-    const orgB = "org_iso_b_" + Date.now();
+    const { organization: orgA, token: tokenA } = await createAuthedTestOrg(app, {
+      name: "Iso Org A",
+      ownerEmail: `iso_a_${Date.now()}@test.local`,
+    });
+    const { organization: orgB, token: tokenB } = await createAuthedTestOrg(app, {
+      name: "Iso Org B",
+      ownerEmail: `iso_b_${Date.now()}@test.local`,
+    });
 
     // Create custom template in Org A
     const resA = await app.inject({
       method: "POST",
       url: "/api/v1/templates",
+      headers: { authorization: `Bearer ${tokenA}` },
       payload: {
-        organizationId: orgA,
+        organizationId: orgA.id,
         title: "Org A Proprietary Challenge",
         description: "Confidential interview question for Alpha Corp only.",
         targetRole: "Full Stack Engineer",
@@ -111,7 +130,8 @@ describe("Assessment Template Integration Tests", () => {
     // List templates in Org B
     const listB = await app.inject({
       method: "GET",
-      url: `/api/v1/templates?organizationId=${orgB}`,
+      url: `/api/v1/templates?organizationId=${orgB.id}`,
+      headers: { authorization: `Bearer ${tokenB}` },
     });
     const bodyB = JSON.parse(listB.body);
 
@@ -121,7 +141,8 @@ describe("Assessment Template Integration Tests", () => {
     // Org B trying to update Org A's template directly must receive 404 Not Found
     const crossTenantUpdate = await app.inject({
       method: "PATCH",
-      url: `/api/v1/templates/${tmplA.id}?organizationId=${orgB}`,
+      url: `/api/v1/templates/${tmplA.id}?organizationId=${orgB.id}`,
+      headers: { authorization: `Bearer ${tokenB}` },
       payload: { title: "Malicious Hack Attempt" },
     });
     expect(crossTenantUpdate.statusCode).toBe(404);
@@ -129,27 +150,19 @@ describe("Assessment Template Integration Tests", () => {
 
   it("enforces RBAC permissions: reviewers and candidates cannot mutate templates", async () => {
     // 1. Create org and members
-    const orgRes = await app.inject({
-      method: "POST",
-      url: "/api/v1/organizations",
-      payload: { name: "RBAC Tmpl Corp", ownerEmail: "owner@tmplt.com", ownerName: "Owner" },
+    const { organization, token: ownerToken } = await createAuthedTestOrg(app, {
+      name: "RBAC Tmpl Corp",
+      ownerEmail: "owner@tmplt.com",
+      ownerName: "Owner",
     });
-    const { organization } = JSON.parse(orgRes.body);
 
     // Add Reviewer
     await app.inject({
       method: "POST",
       url: `/api/v1/organizations/${organization.id}/members`,
+      headers: { authorization: `Bearer ${ownerToken}` },
       payload: { name: "Reviewer", email: "rev@tmplt.com", role: "reviewer" },
     });
-
-    // Get tokens for Owner vs Reviewer
-    const ownerTokenRes = await app.inject({
-      method: "POST",
-      url: "/api/v1/auth/token",
-      payload: { organizationId: organization.id, email: "owner@tmplt.com" },
-    });
-    const { token: ownerToken } = JSON.parse(ownerTokenRes.body);
 
     const revTokenRes = await app.inject({
       method: "POST",

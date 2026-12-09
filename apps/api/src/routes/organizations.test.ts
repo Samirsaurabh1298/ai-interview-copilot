@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { buildApp } from "../app.js";
 import { loadConfig } from "../config.js";
+import { createAuthedTestOrg, getProvisioningHeaders } from "../test-helpers/auth-helper.js";
 
 describe("Organization & Membership Multi-Tenant Integration Tests", () => {
   let app: FastifyInstance;
@@ -22,6 +23,7 @@ describe("Organization & Membership Multi-Tenant Integration Tests", () => {
     const res = await app.inject({
       method: "POST",
       url: "/api/v1/organizations",
+      headers: getProvisioningHeaders(app),
       payload: {
         name: "Acme Engineering",
         slug: "acme-eng-" + Date.now(),
@@ -47,6 +49,7 @@ describe("Organization & Membership Multi-Tenant Integration Tests", () => {
     const firstRes = await app.inject({
       method: "POST",
       url: "/api/v1/organizations",
+      headers: getProvisioningHeaders(app),
       payload: {
         name: "First Corp",
         slug,
@@ -59,6 +62,7 @@ describe("Organization & Membership Multi-Tenant Integration Tests", () => {
     const dupRes = await app.inject({
       method: "POST",
       url: "/api/v1/organizations",
+      headers: getProvisioningHeaders(app),
       payload: {
         name: "Second Corp",
         slug,
@@ -74,22 +78,18 @@ describe("Organization & Membership Multi-Tenant Integration Tests", () => {
 
   it("resolves organization by ID and by slug", async () => {
     const slug = "lookup-corp-" + Date.now();
-    const createRes = await app.inject({
-      method: "POST",
-      url: "/api/v1/organizations",
-      payload: {
-        name: "Lookup Corp",
-        slug,
-        ownerEmail: "lookup@corp.com",
-        ownerName: "Lookup Admin",
-      },
+    const { organization, token } = await createAuthedTestOrg(app, {
+      name: "Lookup Corp",
+      slug,
+      ownerEmail: "lookup@corp.com",
+      ownerName: "Lookup Admin",
     });
-    const { organization } = JSON.parse(createRes.body);
 
     // Lookup by ID
     const byIdRes = await app.inject({
       method: "GET",
       url: `/api/v1/organizations/${organization.id}`,
+      headers: { authorization: `Bearer ${token}` },
     });
     expect(byIdRes.statusCode).toBe(200);
     expect(JSON.parse(byIdRes.body).name).toBe("Lookup Corp");
@@ -98,40 +98,30 @@ describe("Organization & Membership Multi-Tenant Integration Tests", () => {
     const bySlugRes = await app.inject({
       method: "GET",
       url: `/api/v1/organizations/by-slug/${slug}`,
+      headers: { authorization: `Bearer ${token}` },
     });
     expect(bySlugRes.statusCode).toBe(200);
     expect(JSON.parse(bySlugRes.body).id).toBe(organization.id);
   });
 
   it("invites team members and enforces tenant data isolation between organizations", async () => {
-    // 1. Create Organization Alpha
-    const alphaRes = await app.inject({
-      method: "POST",
-      url: "/api/v1/organizations",
-      payload: {
-        name: "Alpha Corp",
-        ownerEmail: "alpha@corp.com",
-        ownerName: "Alpha Lead",
-      },
+    const { organization: orgAlpha, token: alphaToken } = await createAuthedTestOrg(app, {
+      name: "Alpha Corp",
+      ownerEmail: "alpha@corp.com",
+      ownerName: "Alpha Lead",
     });
-    const { organization: orgAlpha } = JSON.parse(alphaRes.body);
 
-    // 2. Create Organization Beta
-    const betaRes = await app.inject({
-      method: "POST",
-      url: "/api/v1/organizations",
-      payload: {
-        name: "Beta Corp",
-        ownerEmail: "beta@corp.com",
-        ownerName: "Beta Lead",
-      },
+    const { organization: orgBeta, token: betaToken } = await createAuthedTestOrg(app, {
+      name: "Beta Corp",
+      ownerEmail: "beta@corp.com",
+      ownerName: "Beta Lead",
     });
-    const { organization: orgBeta } = JSON.parse(betaRes.body);
 
-    // 3. Add interviewer to Alpha
+    // Add interviewer to Alpha
     const inviteAlpha = await app.inject({
       method: "POST",
       url: `/api/v1/organizations/${orgAlpha.id}/members`,
+      headers: { authorization: `Bearer ${alphaToken}` },
       payload: {
         name: "Bob Interviewer",
         email: "bob@alpha.com",
@@ -141,14 +131,16 @@ describe("Organization & Membership Multi-Tenant Integration Tests", () => {
     expect(inviteAlpha.statusCode).toBe(201);
     const alphaMember = JSON.parse(inviteAlpha.body);
 
-    // 4. Verify tenant isolation: Bob is in Alpha, NOT Beta
+    // Verify tenant isolation: Bob is in Alpha, NOT Beta
     const listAlpha = await app.inject({
       method: "GET",
       url: `/api/v1/organizations/${orgAlpha.id}/members`,
+      headers: { authorization: `Bearer ${alphaToken}` },
     });
     const listBeta = await app.inject({
       method: "GET",
       url: `/api/v1/organizations/${orgBeta.id}/members`,
+      headers: { authorization: `Bearer ${betaToken}` },
     });
 
     const alphaMembers = JSON.parse(listAlpha.body).members;
@@ -157,31 +149,28 @@ describe("Organization & Membership Multi-Tenant Integration Tests", () => {
     expect(alphaMembers.some((m: any) => m.email === "bob@alpha.com")).toBe(true);
     expect(betaMembers.some((m: any) => m.email === "bob@alpha.com")).toBe(false);
 
-    // 5. Attempting to update Alpha's member using Beta's tenant route must fail with 404
+    // Attempting to update Alpha's member using Beta's tenant route must fail with 404
     const crossTenantUpdate = await app.inject({
       method: "PATCH",
       url: `/api/v1/organizations/${orgBeta.id}/members/${alphaMember.id}`,
+      headers: { authorization: `Bearer ${betaToken}` },
       payload: { role: "admin" },
     });
     expect(crossTenantUpdate.statusCode).toBe(404);
   });
 
   it("prevents demoting or deleting the sole organization owner", async () => {
-    const createRes = await app.inject({
-      method: "POST",
-      url: "/api/v1/organizations",
-      payload: {
-        name: "Sole Owner Org",
-        ownerEmail: "sole@owner.com",
-        ownerName: "Sole Owner",
-      },
+    const { organization, ownerMember, token } = await createAuthedTestOrg(app, {
+      name: "Sole Owner Org",
+      ownerEmail: "sole@owner.com",
+      ownerName: "Sole Owner",
     });
-    const { organization, ownerMember } = JSON.parse(createRes.body);
 
     // Attempt to demote sole owner to reviewer
     const demoteRes = await app.inject({
       method: "PATCH",
       url: `/api/v1/organizations/${organization.id}/members/${ownerMember.id}`,
+      headers: { authorization: `Bearer ${token}` },
       payload: { role: "reviewer" },
     });
     expect(demoteRes.statusCode).toBe(403);
@@ -192,6 +181,7 @@ describe("Organization & Membership Multi-Tenant Integration Tests", () => {
     const deleteRes = await app.inject({
       method: "DELETE",
       url: `/api/v1/organizations/${organization.id}/members/${ownerMember.id}`,
+      headers: { authorization: `Bearer ${token}` },
     });
     expect(deleteRes.statusCode).toBe(403);
     const deleteBody = JSON.parse(deleteRes.body);

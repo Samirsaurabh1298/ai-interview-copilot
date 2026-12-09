@@ -16,6 +16,8 @@ import type { OrganizationService } from "./organization.js";
 import type { AIUsageGatewayService } from "./gateway.js";
 import type { SessionEventsService } from "./session-events.js";
 import { SessionRepository } from "../repositories/session.repo.js";
+import { InvitationRepository } from "../repositories/invitation.repo.js";
+import { ComplianceRepository } from "../repositories/compliance.repo.js";
 
 import {
   SessionNotFoundError,
@@ -34,6 +36,8 @@ export class AssessmentSessionService {
   // Key: orgId -> Set<sessionId>
   private sessionsByOrg = new Map<string, Set<string>>();
   private repo: SessionRepository;
+  private invitationRepo: InvitationRepository;
+  private complianceRepo: ComplianceRepository;
   private eventsService?: SessionEventsService | undefined;
 
   constructor(
@@ -41,10 +45,14 @@ export class AssessmentSessionService {
     private orgService: OrganizationService,
     private gateway: AIUsageGatewayService,
     eventsService?: SessionEventsService,
-    repo?: SessionRepository
+    repo?: SessionRepository,
+    invitationRepo?: InvitationRepository,
+    complianceRepo?: ComplianceRepository
   ) {
     this.eventsService = eventsService;
     this.repo = repo ?? new SessionRepository();
+    this.invitationRepo = invitationRepo ?? new InvitationRepository();
+    this.complianceRepo = complianceRepo ?? new ComplianceRepository();
   }
 
   public getRepo(): SessionRepository {
@@ -124,6 +132,9 @@ export class AssessmentSessionService {
       toolPolicy,
       workspaceSnapshot: {
         currentCode: template.starterCode,
+        ...(template.tasks && template.tasks[0]?.id
+          ? { activeTaskId: template.tasks[0].id }
+          : {}),
         lastSavedAt: startedAt,
         revision: 0,
       },
@@ -560,6 +571,51 @@ export class AssessmentSessionService {
     return session;
   }
 
+  public async setActiveTask(
+    sessionId: string,
+    taskId: string
+  ): Promise<AssessmentSession> {
+    const session = this.getSession(sessionId);
+    const normalized = normalizeSessionState(session.status);
+    if (normalized === SessionState.SUBMITTED || normalized === SessionState.TERMINATED) {
+      throw new SessionLockedError(
+        `Session '${sessionId}' is already finalized (${session.status}).`
+      );
+    }
+
+    const template = this.templateService.getTemplateById(
+      session.organizationId,
+      session.templateId
+    );
+    if (template?.tasks && template.tasks.length > 0) {
+      const exists = template.tasks.some((t) => t.id === taskId);
+      if (!exists) {
+        throw new Error(`Task '${taskId}' does not exist in template '${template.id}'`);
+      }
+    }
+
+    const previousTaskId = session.workspaceSnapshot.activeTaskId;
+    session.workspaceSnapshot = {
+      ...session.workspaceSnapshot,
+      activeTaskId: taskId,
+    };
+    session.updatedAt = new Date();
+
+    await this.repo.update(sessionId, {
+      workspaceSnapshot: session.workspaceSnapshot,
+      updatedAt: session.updatedAt,
+    });
+
+    if (previousTaskId !== taskId) {
+      this.eventsService?.recordEventDirect(sessionId, "task_switched", {
+        fromTaskId: previousTaskId ?? null,
+        toTaskId: taskId,
+      });
+    }
+
+    return session;
+  }
+
   public async deleteSessionData(sessionId: string): Promise<{
     success: boolean;
     sessionId: string;
@@ -569,6 +625,8 @@ export class AssessmentSessionService {
       submissionArtifacts: boolean;
       sessionEvents: boolean;
       proctorIncidents: boolean;
+      candidateInvitationsRedacted: boolean;
+      disclosureReceiptsDeleted: boolean;
     };
     retentionDisclaimer: {
       activeDatabase: string;
@@ -577,6 +635,12 @@ export class AssessmentSessionService {
     };
   }> {
     const session = this.getSession(sessionId);
+
+    // Redact / purge linked PII tables BEFORE removing the parent session row
+    await Promise.all([
+      this.invitationRepo.redactPiiBySessionId(sessionId).catch(() => 0),
+      this.complianceRepo.deleteDisclosureReceiptsBySessionId(sessionId).catch(() => 0),
+    ]);
 
     // Remove from in-memory index
     this.sessions.delete(sessionId);
@@ -598,6 +662,8 @@ export class AssessmentSessionService {
         submissionArtifacts: true,
         sessionEvents: true,
         proctorIncidents: true,
+        candidateInvitationsRedacted: true,
+        disclosureReceiptsDeleted: true,
       },
       retentionDisclaimer: {
         activeDatabase: "Hard-deleted immediately from primary persistence engine",

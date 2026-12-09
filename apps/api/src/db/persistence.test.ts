@@ -5,6 +5,7 @@ import { loadConfig } from "../config.js";
 import { checkDatabaseHealth, closeDatabase, getDb } from "./connection.js";
 import { organizations, assessmentSessions, submissionArtifacts } from "./schema.js";
 import { eq } from "drizzle-orm";
+import { createAuthedTestOrg, getProvisioningHeaders } from "../test-helpers/auth-helper.js";
 
 describe("LOOP 6.1 — Database Persistence & Durability Integration Tests", () => {
   let app: FastifyInstance;
@@ -50,6 +51,7 @@ describe("LOOP 6.1 — Database Persistence & Durability Integration Tests", () 
     const res = await app.inject({
       method: "POST",
       url: "/api/v1/organizations",
+      headers: getProvisioningHeaders(app),
       payload: {
         name: "Durable Corp",
         slug: uniqueSlug,
@@ -78,6 +80,7 @@ describe("LOOP 6.1 — Database Persistence & Durability Integration Tests", () 
     const dupRes = await app.inject({
       method: "POST",
       url: "/api/v1/organizations",
+      headers: getProvisioningHeaders(app),
       payload: {
         name: "Duplicate Corp",
         slug: uniqueSlug,
@@ -98,24 +101,19 @@ describe("LOOP 6.1 — Database Persistence & Durability Integration Tests", () 
     // --------------------------------------------------------------------------
     // Step 1: On Instance A, create Organization, Session, and Submission
     // --------------------------------------------------------------------------
-    const orgRes = await app.inject({
-      method: "POST",
-      url: "/api/v1/organizations",
-      payload: {
-        name: "Restart Validation Inc",
-        slug: uniqueOrgSlug,
-        ownerEmail: "admin@restart.example",
-        ownerName: "Restart Admin",
-      },
+    const { organization: orgDataOrg, token: ownerToken } = await createAuthedTestOrg(app, {
+      name: "Restart Validation Inc",
+      slug: uniqueOrgSlug,
+      ownerEmail: "admin@restart.example",
+      ownerName: "Restart Admin",
     });
-    expect(orgRes.statusCode).toBe(201);
-    const orgData = JSON.parse(orgRes.body);
-    const orgId = orgData.organization.id;
+    const orgId = orgDataOrg.id;
 
     // Fetch seeded default template
     const tmplRes = await app.inject({
       method: "GET",
       url: `/api/v1/templates?organizationId=${orgId}`,
+      headers: { authorization: `Bearer ${ownerToken}` },
     });
     expect(tmplRes.statusCode).toBe(200);
     const tmplList = JSON.parse(tmplRes.body);
@@ -125,6 +123,7 @@ describe("LOOP 6.1 — Database Persistence & Durability Integration Tests", () 
     const sessRes = await app.inject({
       method: "POST",
       url: "/api/v1/sessions",
+      headers: { authorization: `Bearer ${ownerToken}` },
       payload: {
         organizationId: orgId,
         templateId,
@@ -141,6 +140,7 @@ describe("LOOP 6.1 — Database Persistence & Durability Integration Tests", () 
     const updateRes = await app.inject({
       method: "PATCH",
       url: `/api/v1/sessions/${sessionId}/workspace`,
+      headers: { authorization: `Bearer ${ownerToken}` },
       payload: {
         code: "function solution() { return 'durable_survived_restart'; }",
         baseRevision: 0,
@@ -153,6 +153,7 @@ describe("LOOP 6.1 — Database Persistence & Durability Integration Tests", () 
     const submitRes = await app.inject({
       method: "POST",
       url: `/api/v1/sessions/${sessionId}/submit`,
+      headers: { authorization: `Bearer ${ownerToken}` },
       payload: {
         finalCode: "function solution() { return 'durable_survived_restart'; }",
         technicalExplanation: "Production-grade durability verified via Drizzle ORM.",
@@ -185,6 +186,7 @@ describe("LOOP 6.1 — Database Persistence & Durability Integration Tests", () 
       const verifyOrgRes = await freshApp.inject({
         method: "GET",
         url: `/api/v1/organizations/${orgId}`,
+        headers: { authorization: `Bearer ${ownerToken}` },
       });
       expect(verifyOrgRes.statusCode).toBe(200);
       const verifyOrg = JSON.parse(verifyOrgRes.body);
@@ -195,6 +197,7 @@ describe("LOOP 6.1 — Database Persistence & Durability Integration Tests", () 
       const verifySessRes = await freshApp.inject({
         method: "GET",
         url: `/api/v1/sessions/${sessionId}`,
+        headers: { authorization: `Bearer ${ownerToken}` },
       });
       expect(verifySessRes.statusCode).toBe(200);
       const verifySess = JSON.parse(verifySessRes.body);
@@ -208,6 +211,7 @@ describe("LOOP 6.1 — Database Persistence & Durability Integration Tests", () 
       const verifySubmitRes = await freshApp.inject({
         method: "GET",
         url: `/api/v1/sessions/${sessionId}/submission`,
+        headers: { authorization: `Bearer ${ownerToken}` },
       });
       expect(verifySubmitRes.statusCode).toBe(200);
       const verifySubmit = JSON.parse(verifySubmitRes.body);

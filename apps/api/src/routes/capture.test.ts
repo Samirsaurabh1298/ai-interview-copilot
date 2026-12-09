@@ -2,21 +2,29 @@ import { describe, it, expect, beforeEach } from "vitest";
 import { buildApp } from "../app.js";
 import type { FastifyInstance } from "fastify";
 import { executeCodeInSandbox } from "@ai-copilot/code-runner";
+import { getSeededAcmeAuth } from "../test-helpers/auth-helper.js";
 
 describe("Screen Capture & Multimodal OCR Ingest Routes (Task 22)", () => {
   let app: FastifyInstance;
+  let token: string;
 
   beforeEach(async () => {
     app = await buildApp({
+      NODE_ENV: "test",
+      PORT: 0,
+      DEFAULT_AI_PROVIDER: "mock",
+      DEFAULT_AI_MODEL: "mock-model-v1",
       JWT_SECRET: "super-secure-production-grade-jwt-secret-key-32-bytes",
-      ENABLE_BUILTIN_SANDBOX: false,
-    });
+    } as any);
+    await app.ready();
+    token = (await getSeededAcmeAuth(app)).token;
   });
 
   it("rejects invalid request with missing imageBase64", async () => {
     const res = await app.inject({
       method: "POST",
       url: "/api/v1/capture/extract-question",
+      headers: { authorization: `Bearer ${token}` },
       payload: {},
     });
 
@@ -31,6 +39,7 @@ describe("Screen Capture & Multimodal OCR Ingest Routes (Task 22)", () => {
     const res = await app.inject({
       method: "POST",
       url: "/api/v1/capture/extract-question",
+      headers: { authorization: `Bearer ${token}` },
       payload: {
         imageBase64: dummyPngBase64,
         mimeType: "image/png",
@@ -55,6 +64,7 @@ describe("Screen Capture & Multimodal OCR Ingest Routes (Task 22)", () => {
     const res = await app.inject({
       method: "POST",
       url: "/api/v1/capture/extract-question",
+      headers: { authorization: `Bearer ${token}` },
       payload: {
         imageBase64: `data:image/png;base64,${dummyPngBase64}`,
         userHint: "LeetCode 1: Two Sum with array and target",
@@ -75,6 +85,7 @@ describe("Screen Capture & Multimodal OCR Ingest Routes (Task 22)", () => {
     const res = await app.inject({
       method: "POST",
       url: "/api/v1/capture/extract-question",
+      headers: { authorization: `Bearer ${token}` },
       payload: {
         imageBase64: dummyPngBase64,
       },
@@ -94,6 +105,7 @@ describe("Screen Capture & Multimodal OCR Ingest Routes (Task 22)", () => {
     const res = await app.inject({
       method: "POST",
       url: "/api/v1/capture/extract-question",
+      headers: { authorization: `Bearer ${token}` },
       payload: {
         imageBase64: largePayload,
       },
@@ -106,6 +118,7 @@ describe("Screen Capture & Multimodal OCR Ingest Routes (Task 22)", () => {
     const res = await app.inject({
       method: "GET",
       url: "/api/v1/capture/sample-presets",
+      headers: { authorization: `Bearer ${token}` },
     });
 
     expect(res.statusCode).toBe(200);
@@ -122,6 +135,7 @@ describe("Screen Capture & Multimodal OCR Ingest Routes (Task 22)", () => {
     const res = await app.inject({
       method: "POST",
       url: "/api/v1/capture/extract-question",
+      headers: { authorization: `Bearer ${token}` },
       payload: {
         imageBase64: dummyPngBase64,
         userHint: "Two sum",

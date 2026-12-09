@@ -4,6 +4,7 @@ import { buildApp } from "../app.js";
 import { AuthService } from "../services/auth.js";
 import { WebhookService } from "../services/webhook.js";
 import type { WebhookEventPayload } from "@ai-copilot/contracts";
+import { getProvisioningHeaders } from "../test-helpers/auth-helper.js";
 
 describe("Enterprise ATS / HRIS Webhook Dispatcher (Task 19)", () => {
   let app: FastifyInstance;
@@ -40,6 +41,7 @@ describe("Enterprise ATS / HRIS Webhook Dispatcher (Task 19)", () => {
     const orgAlphaRes = await app.inject({
       method: "POST",
       url: "/api/v1/organizations",
+      headers: getProvisioningHeaders(app),
       payload: {
         name: "Acme Webhook Corp",
         slug: "acme-wh-corp",
@@ -74,6 +76,7 @@ describe("Enterprise ATS / HRIS Webhook Dispatcher (Task 19)", () => {
     const orgBetaRes = await app.inject({
       method: "POST",
       url: "/api/v1/organizations",
+      headers: getProvisioningHeaders(app),
       payload: {
         name: "Beta Webhook Corp",
         slug: "beta-wh-corp",

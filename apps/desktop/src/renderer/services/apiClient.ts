@@ -72,6 +72,32 @@ const rawEnvApiBase = (
 let API_BASE_URL = (rawEnvApiBase || "http://localhost:4000/api/v1").replace(/\/+$/, "");
 
 export class ApiClient {
+  private static readonly STORAGE_KEY = "ai_copilot_auth_jwt";
+  private static authToken: string | null =
+    typeof window !== "undefined" && window.sessionStorage
+      ? window.sessionStorage.getItem("ai_copilot_auth_jwt")
+      : null;
+
+  public static setAuthToken(token: string | null): void {
+    this.authToken = token;
+    if (typeof window !== "undefined" && window.sessionStorage) {
+      if (token) {
+        window.sessionStorage.setItem(this.STORAGE_KEY, token);
+      } else {
+        window.sessionStorage.removeItem(this.STORAGE_KEY);
+      }
+    }
+  }
+
+  public static getAuthToken(): string | null {
+    return this.authToken;
+  }
+
+  private static authHeaders(token?: string): Record<string, string> {
+    const resolved = token ?? this.authToken;
+    return resolved ? { Authorization: `Bearer ${resolved}` } : {};
+  }
+
   public static async checkHealth(): Promise<boolean> {
     try {
       const originBase = API_BASE_URL.replace(/\/api\/v1\/?$/, "");
@@ -82,8 +108,10 @@ export class ApiClient {
     }
   }
 
-  public static async getProviders(): Promise<ProvidersResponse> {
-    const res = await fetch(`${API_BASE_URL}/providers`);
+  public static async getProviders(token?: string): Promise<ProvidersResponse> {
+    const res = await fetch(`${API_BASE_URL}/providers`, {
+      headers: this.authHeaders(token),
+    });
     if (!res.ok) {
       throw new Error(`Failed to fetch providers: ${res.statusText}`);
     }
@@ -92,11 +120,12 @@ export class ApiClient {
 
   public static async extractQuestion(
     imageBase64: string,
-    userHint?: string
+    userHint?: string,
+    token?: string
   ): Promise<QuestionExtractionResponse> {
     const res = await fetch(`${API_BASE_URL}/questions/extract`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...this.authHeaders(token) },
       body: JSON.stringify({
         imageBase64,
         userHint,
@@ -123,10 +152,10 @@ export class ApiClient {
     const queryString = params.toString() ? `?${params.toString()}` : "";
     const url = `${API_BASE_URL}/answers/generate${queryString}`;
 
-    const headers: Record<string, string> = { "Content-Type": "application/json" };
-    if (token) {
-      headers["Authorization"] = `Bearer ${token}`;
-    }
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+      ...this.authHeaders(token),
+    };
 
     const res = await fetch(url, {
       method: "POST",
@@ -147,10 +176,15 @@ export class ApiClient {
     return (await res.json()) as AIResponse;
   }
 
-  public static async generatePracticeAnswer(request: AIRequest): Promise<AIResponse> {
-    const res = await fetch(`${API_BASE_URL}/practice/assist`, {
+  public static async generatePracticeAnswer(
+    request: AIRequest,
+    token?: string,
+    challengeId?: string
+  ): Promise<AIResponse> {
+    const qs = challengeId ? `?challengeId=${encodeURIComponent(challengeId)}` : "";
+    const res = await fetch(`${API_BASE_URL}/practice/assist${qs}`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...this.authHeaders(token) },
       body: JSON.stringify(request),
     });
 
@@ -171,10 +205,10 @@ export class ApiClient {
     request: CodeValidationRequest,
     token?: string
   ): Promise<CodeValidationResponse> {
-    const headers: Record<string, string> = { "Content-Type": "application/json" };
-    if (token) {
-      headers["Authorization"] = `Bearer ${token}`;
-    }
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+      ...this.authHeaders(token),
+    };
 
     const res = await fetch(`${API_BASE_URL}/code/validate`, {
       method: "POST",
@@ -196,11 +230,12 @@ export class ApiClient {
   }
 
   public static async validatePracticeCode(
-    request: CodeValidationRequest
+    request: CodeValidationRequest,
+    token?: string
   ): Promise<CodeValidationResponse> {
     const res = await fetch(`${API_BASE_URL}/practice/validate`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...this.authHeaders(token) },
       body: JSON.stringify(request),
     });
 
@@ -217,19 +252,27 @@ export class ApiClient {
     return (await res.json()) as CodeValidationResponse;
   }
 
-  public static async getAssessmentPolicy(sessionId?: string): Promise<ToolPolicy> {
+  public static async getAssessmentPolicy(
+    sessionId?: string,
+    token?: string
+  ): Promise<ToolPolicy> {
     const url = sessionId
       ? `${API_BASE_URL}/assessment/policy?sessionId=${sessionId}`
       : `${API_BASE_URL}/assessment/policy`;
-    const res = await fetch(url);
+    const res = await fetch(url, { headers: this.authHeaders(token) });
     if (!res.ok) {
       throw new Error(`Failed to fetch policy: ${res.statusText}`);
     }
     return (await res.json()) as ToolPolicy;
   }
 
-  public static async getBudgetStatus(sessionId: string): Promise<SessionBudgetStatus> {
-    const res = await fetch(`${API_BASE_URL}/assessment/budget/${sessionId}`);
+  public static async getBudgetStatus(
+    sessionId: string,
+    token?: string
+  ): Promise<SessionBudgetStatus> {
+    const res = await fetch(`${API_BASE_URL}/assessment/budget/${sessionId}`, {
+      headers: this.authHeaders(token),
+    });
     if (!res.ok) {
       throw new Error(`Failed to fetch budget status: ${res.statusText}`);
     }
@@ -237,11 +280,12 @@ export class ApiClient {
   }
 
   public static async evaluateAssessment(
-    submission: CandidateSubmission
+    submission: CandidateSubmission,
+    token?: string
   ): Promise<AssessmentScorecard> {
     const res = await fetch(`${API_BASE_URL}/assessment/evaluate`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...this.authHeaders(token) },
       body: JSON.stringify(submission),
     });
 
@@ -258,8 +302,10 @@ export class ApiClient {
     return (await res.json()) as AssessmentScorecard;
   }
 
-  public static async getOrganizations(): Promise<{ organizations: Organization[]; total: number }> {
-    const res = await fetch(`${API_BASE_URL}/organizations`);
+  public static async getOrganizations(token?: string): Promise<{ organizations: Organization[]; total: number }> {
+    const res = await fetch(`${API_BASE_URL}/organizations`, {
+      headers: this.authHeaders(token),
+    });
     if (!res.ok) {
       throw new Error(`Failed to fetch organizations: ${res.statusText}`);
     }
@@ -267,19 +313,25 @@ export class ApiClient {
   }
 
   public static async getTemplates(
-    organizationId: string
+    organizationId: string,
+    token?: string
   ): Promise<{ templates: AssessmentTemplate[]; total: number }> {
-    const res = await fetch(`${API_BASE_URL}/templates?organizationId=${organizationId}`);
+    const res = await fetch(`${API_BASE_URL}/templates?organizationId=${organizationId}`, {
+      headers: this.authHeaders(token),
+    });
     if (!res.ok) {
       throw new Error(`Failed to fetch templates: ${res.statusText}`);
     }
     return (await res.json()) as { templates: AssessmentTemplate[]; total: number };
   }
 
-  public static async createTemplate(req: CreateTemplateRequest): Promise<AssessmentTemplate> {
+  public static async createTemplate(
+    req: CreateTemplateRequest,
+    token?: string
+  ): Promise<AssessmentTemplate> {
     const res = await fetch(`${API_BASE_URL}/templates`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...this.authHeaders(token) },
       body: JSON.stringify(req),
     });
     if (!res.ok) {
@@ -294,10 +346,12 @@ export class ApiClient {
 
   public static async getTemplate(
     organizationId: string,
-    templateId: string
+    templateId: string,
+    token?: string
   ): Promise<AssessmentTemplate> {
     const res = await fetch(
-      `${API_BASE_URL}/templates/${templateId}?organizationId=${organizationId}`
+      `${API_BASE_URL}/templates/${templateId}?organizationId=${organizationId}`,
+      { headers: this.authHeaders(token) }
     );
     if (!res.ok) {
       throw new Error(`Failed to fetch template: ${res.statusText}`);
@@ -308,13 +362,14 @@ export class ApiClient {
   public static async updateTemplate(
     organizationId: string,
     templateId: string,
-    req: UpdateTemplateRequest
+    req: UpdateTemplateRequest,
+    token?: string
   ): Promise<AssessmentTemplate> {
     const res = await fetch(
       `${API_BASE_URL}/templates/${templateId}?organizationId=${organizationId}`,
       {
         method: "PATCH",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...this.authHeaders(token) },
         body: JSON.stringify(req),
       }
     );
@@ -330,11 +385,12 @@ export class ApiClient {
 
   public static async publishTemplate(
     organizationId: string,
-    templateId: string
+    templateId: string,
+    token?: string
   ): Promise<AssessmentTemplate> {
     const res = await fetch(
       `${API_BASE_URL}/templates/${templateId}/publish?organizationId=${organizationId}`,
-      { method: "POST" }
+      { method: "POST", headers: this.authHeaders(token) }
     );
     if (!res.ok) {
       throw new Error(`Failed to publish template: ${res.statusText}`);
@@ -344,10 +400,12 @@ export class ApiClient {
 
   public static async getTemplateVersions(
     organizationId: string,
-    templateId: string
+    templateId: string,
+    token?: string
   ): Promise<{ versions: AssessmentVersion[]; total: number }> {
     const res = await fetch(
-      `${API_BASE_URL}/templates/${templateId}/versions?organizationId=${organizationId}`
+      `${API_BASE_URL}/templates/${templateId}/versions?organizationId=${organizationId}`,
+      { headers: this.authHeaders(token) }
     );
     if (!res.ok) {
       throw new Error(`Failed to fetch template versions: ${res.statusText}`);
@@ -356,13 +414,14 @@ export class ApiClient {
   }
 
   public static async publishVersion(
-    req: PublishVersionRequest
+    req: PublishVersionRequest,
+    token?: string
   ): Promise<AssessmentVersion> {
     const res = await fetch(
       `${API_BASE_URL}/templates/${req.templateId}/versions?organizationId=${req.organizationId}`,
       {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...this.authHeaders(token) },
         body: JSON.stringify(req),
       }
     );
@@ -377,9 +436,12 @@ export class ApiClient {
   }
 
   public static async getMembers(
-    organizationId: string
+    organizationId: string,
+    token?: string
   ): Promise<{ members: OrganizationMember[]; total: number }> {
-    const res = await fetch(`${API_BASE_URL}/organizations/${organizationId}/members`);
+    const res = await fetch(`${API_BASE_URL}/organizations/${organizationId}/members`, {
+      headers: this.authHeaders(token),
+    });
     if (!res.ok) {
       throw new Error(`Failed to fetch organization members: ${res.statusText}`);
     }
@@ -388,11 +450,12 @@ export class ApiClient {
 
   public static async inviteMember(
     organizationId: string,
-    req: InviteMemberRequest
+    req: InviteMemberRequest,
+    token?: string
   ): Promise<OrganizationMember> {
     const res = await fetch(`${API_BASE_URL}/organizations/${organizationId}/members`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...this.authHeaders(token) },
       body: JSON.stringify(req),
     });
     if (!res.ok) {
@@ -403,6 +466,37 @@ export class ApiClient {
       throw new Error(err.message || err.error || "Failed to invite member");
     }
     return (await res.json()) as OrganizationMember;
+  }
+
+  public static async requestMagicLink(
+    organizationId: string,
+    email: string
+  ): Promise<{ sent: boolean; expiresInMinutes?: number; debugToken?: string }> {
+    const res = await fetch(`${API_BASE_URL}/auth/magic-link/request`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ organizationId, email }),
+    });
+    if (!res.ok) {
+      const err = (await res.json().catch(() => ({}))) as { message?: string; error?: string };
+      throw new Error(err.message || err.error || "Failed to send magic login link");
+    }
+    return (await res.json()) as { sent: boolean; expiresInMinutes?: number; debugToken?: string };
+  }
+
+  public static async verifyMagicLink(
+    token: string
+  ): Promise<{ token: string; tokenType: string; user: AuthUserContext }> {
+    const res = await fetch(`${API_BASE_URL}/auth/magic-link/verify`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token }),
+    });
+    if (!res.ok) {
+      const err = (await res.json().catch(() => ({}))) as { message?: string; error?: string };
+      throw new Error(err.message || err.error || "Magic link verification failed");
+    }
+    return (await res.json()) as { token: string; tokenType: string; user: AuthUserContext };
   }
 
   public static async loginMember(
@@ -462,10 +556,10 @@ export class ApiClient {
     req: CreateInvitationRequest,
     token?: string
   ): Promise<CandidateInvitation> {
-    const headers: Record<string, string> = { "Content-Type": "application/json" };
-    if (token) {
-      headers["Authorization"] = `Bearer ${token}`;
-    }
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+      ...this.authHeaders(token),
+    };
     const res = await fetch(`${API_BASE_URL}/invitations`, {
       method: "POST",
       headers,
@@ -604,6 +698,23 @@ export class ApiClient {
       throw new Error(err.message || err.error || "Failed to autosave workspace");
     }
     return (await res.json()) as { sessionId: string; lastSavedAt: Date; status: string; revision?: number; clientMutationId?: string };
+  }
+
+  public static async setActiveTask(
+    sessionId: string,
+    taskId: string,
+    token?: string
+  ): Promise<{ sessionId: string; activeTaskId?: string }> {
+    const res = await fetch(`${API_BASE_URL}/sessions/${sessionId}/active-task`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...this.authHeaders(token) },
+      body: JSON.stringify({ taskId }),
+    });
+    if (!res.ok) {
+      const err = (await res.json().catch(() => ({}))) as { message?: string; error?: string };
+      throw new Error(err.message || err.error || "Failed to switch active task");
+    }
+    return (await res.json()) as { sessionId: string; activeTaskId?: string };
   }
 
   public static async submitAssessmentSession(
@@ -1023,7 +1134,8 @@ export class ApiClient {
   public static async listPracticeChallenges(
     track?: PracticeTrack,
     difficulty?: PracticeDifficulty,
-    language?: ProgrammingLanguage
+    language?: ProgrammingLanguage,
+    token?: string
   ): Promise<{ challenges: PracticeChallenge[]; total: number }> {
     const params = new URLSearchParams();
     if (track) params.append("track", track);
@@ -1031,15 +1143,25 @@ export class ApiClient {
     if (language) params.append("language", language);
 
     const qs = params.toString() ? `?${params.toString()}` : "";
-    const res = await fetch(`${API_BASE_URL}/practice/challenges${qs}`);
+    const res = await fetch(`${API_BASE_URL}/practice/challenges${qs}`, {
+      headers: this.authHeaders(token),
+    });
+    if (res.status === 401) {
+      throw new Error("UNAUTHORIZED: Sign in required to access Practice Copilot");
+    }
     if (!res.ok) {
       throw new Error("Failed to load practice challenges catalog");
     }
     return (await res.json()) as { challenges: PracticeChallenge[]; total: number };
   }
 
-  public static async getPracticeChallenge(id: string): Promise<{ challenge: PracticeChallenge }> {
-    const res = await fetch(`${API_BASE_URL}/practice/challenges/${id}`);
+  public static async getPracticeChallenge(
+    id: string,
+    token?: string
+  ): Promise<{ challenge: PracticeChallenge }> {
+    const res = await fetch(`${API_BASE_URL}/practice/challenges/${id}`, {
+      headers: this.authHeaders(token),
+    });
     if (!res.ok) {
       throw new Error(`Practice challenge '${id}' not found`);
     }
@@ -1047,11 +1169,12 @@ export class ApiClient {
   }
 
   public static async evaluatePracticeSubmission(
-    req: PracticeSubmissionRequest
+    req: PracticeSubmissionRequest,
+    token?: string
   ): Promise<{ feedback: PracticeFeedbackCard }> {
     const res = await fetch(`${API_BASE_URL}/practice/evaluate`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...this.authHeaders(token) },
       body: JSON.stringify(req),
     });
     if (!res.ok) {
@@ -1066,11 +1189,12 @@ export class ApiClient {
   // ==============================================================================
 
   public static async extractChallengeFromScreen(
-    req: ScreenCaptureIngestRequest
+    req: ScreenCaptureIngestRequest,
+    token?: string
   ): Promise<ExtractedChallengeResponse> {
     const res = await fetch(`${API_BASE_URL}/capture/extract-question`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...this.authHeaders(token) },
       body: JSON.stringify(req),
     });
     if (!res.ok) {
@@ -1080,7 +1204,7 @@ export class ApiClient {
     return (await res.json()) as ExtractedChallengeResponse;
   }
 
-  public static async getCaptureSamplePresets(): Promise<{
+  public static async getCaptureSamplePresets(token?: string): Promise<{
     presets: Array<{
       id: string;
       name: string;
@@ -1092,7 +1216,9 @@ export class ApiClient {
     }>;
     total: number;
   }> {
-    const res = await fetch(`${API_BASE_URL}/capture/sample-presets`);
+    const res = await fetch(`${API_BASE_URL}/capture/sample-presets`, {
+      headers: this.authHeaders(token),
+    });
     if (!res.ok) {
       throw new Error("Failed to load screen capture sample presets");
     }
@@ -1179,11 +1305,13 @@ export class ApiClient {
     return API_BASE_URL;
   }
 
-  public static async listFlagshipTemplates(): Promise<{
+  public static async listFlagshipTemplates(token?: string): Promise<{
     templates: AssessmentTemplate[];
     total: number;
   }> {
-    const res = await fetch(`${API_BASE_URL}/templates/flagship`);
+    const res = await fetch(`${API_BASE_URL}/templates/flagship`, {
+      headers: this.authHeaders(token),
+    });
     if (!res.ok) {
       const err = (await res.json().catch(() => ({}))) as { message?: string };
       throw new Error(err.message || "Failed to load flagship templates");

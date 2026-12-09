@@ -196,7 +196,23 @@ export const practiceRoutes: FastifyPluginAsync<PracticeRouteOptions> = async (
       }
     }
 
-    const mode = parseResult.data.policyMode === "prohibited" ? "restricted_explainer" : (parseResult.data.policyMode ?? "full_copilot");
+    const query = request.query as { challengeId?: string } | undefined;
+    const challengeId =
+      query?.challengeId ||
+      (typeof (request.body as { challengeId?: unknown } | undefined)?.challengeId === "string"
+        ? (request.body as { challengeId: string }).challengeId
+        : undefined);
+    const challenge = challengeId ? practiceService.getChallengeById(challengeId) : undefined;
+    const requestedMode =
+      parseResult.data.policyMode === "prohibited"
+        ? "restricted_explainer"
+        : (parseResult.data.policyMode ?? "full_copilot");
+    const mode =
+      challenge?.aiPolicyMode && challenge.aiPolicyMode !== "prohibited"
+        ? challenge.aiPolicyMode
+        : challenge?.aiPolicyMode === "prohibited"
+        ? "restricted_explainer"
+        : requestedMode;
     const guardrails = resolveTaskPolicyGuardrails(mode, {
       maxCompletionTokens: 900,
       reasoningEffort: "low",

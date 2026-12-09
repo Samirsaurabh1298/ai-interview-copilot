@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach } from "vitest";
 import { buildApp } from "../app.js";
 import type { FastifyInstance } from "fastify";
 import type { AppConfig } from "../config.js";
+import { getSeededAcmeAuth } from "../test-helpers/auth-helper.js";
 
 const testConfig: AppConfig = {
   PORT: 4015,
@@ -20,25 +21,16 @@ describe("Assessment Expiration, Auto-Submit & Timer Continuity", () => {
   });
 
   it("returns server-authoritative expiresAt and remainingSeconds on invitation acceptance", async () => {
-    // 1. Get org and template
-    const orgRes = await app.inject({ method: "GET", url: "/api/v1/organizations" });
-    const { organizations } = JSON.parse(orgRes.body);
-    const orgId = organizations[0].id;
+    // 1. Get org, token, and template
+    const { orgId, token: interviewerToken } = await getSeededAcmeAuth(app, "priya@acme.corp");
 
     const tmplRes = await app.inject({
       method: "GET",
       url: `/api/v1/templates?organizationId=${orgId}`,
+      headers: { Authorization: `Bearer ${interviewerToken}` },
     });
     const { templates } = JSON.parse(tmplRes.body);
     const templateId = templates[0].id;
-
-    // Login as interviewer to obtain auth token
-    const authRes = await app.inject({
-      method: "POST",
-      url: "/api/v1/auth/token",
-      payload: { organizationId: orgId, email: "priya@acme.corp" },
-    });
-    const { token: interviewerToken } = JSON.parse(authRes.body);
 
     // 2. Issue candidate invitation
     const invRes = await app.inject({
@@ -87,24 +79,15 @@ describe("Assessment Expiration, Auto-Submit & Timer Continuity", () => {
   });
 
   it("safely accepts auto-submission on an expired session and transitions to completed", async () => {
-    const orgRes = await app.inject({ method: "GET", url: "/api/v1/organizations" });
-    const { organizations } = JSON.parse(orgRes.body);
-    const orgId = organizations[0].id;
+    const { orgId, token: interviewerToken } = await getSeededAcmeAuth(app, "priya@acme.corp");
 
     const tmplRes = await app.inject({
       method: "GET",
       url: `/api/v1/templates?organizationId=${orgId}`,
+      headers: { Authorization: `Bearer ${interviewerToken}` },
     });
     const { templates } = JSON.parse(tmplRes.body);
     const templateId = templates[0].id;
-
-    // Login as interviewer to create invitation
-    const authRes = await app.inject({
-      method: "POST",
-      url: "/api/v1/auth/token",
-      payload: { organizationId: orgId, email: "priya@acme.corp" },
-    });
-    const { token: interviewerToken } = JSON.parse(authRes.body);
 
     const invRes = await app.inject({
       method: "POST",
@@ -141,6 +124,7 @@ describe("Assessment Expiration, Auto-Submit & Timer Continuity", () => {
     const hbRes = await app.inject({
       method: "GET",
       url: `/api/v1/sessions/${sessionId}/heartbeat`,
+      headers: { Authorization: `Bearer ${sessionBootstrap.candidateToken}` },
     });
     expect(hbRes.statusCode).toBe(200);
     const hb = JSON.parse(hbRes.body);
@@ -151,6 +135,7 @@ describe("Assessment Expiration, Auto-Submit & Timer Continuity", () => {
     const submitRes = await app.inject({
       method: "POST",
       url: `/api/v1/sessions/${sessionId}/submit`,
+      headers: { Authorization: `Bearer ${sessionBootstrap.candidateToken}` },
       payload: {
         finalCode: "export const solve = () => 'auto-submitted snapshot';",
         technicalExplanation: "Assessment time expired. System auto-submitted final work.",
@@ -179,6 +164,7 @@ describe("Assessment Expiration, Auto-Submit & Timer Continuity", () => {
     const hbResAfter = await app.inject({
       method: "GET",
       url: `/api/v1/sessions/${sessionId}/heartbeat`,
+      headers: { Authorization: `Bearer ${sessionBootstrap.candidateToken}` },
     });
     expect(hbResAfter.statusCode).toBe(200);
     const hbAfter = JSON.parse(hbResAfter.body);

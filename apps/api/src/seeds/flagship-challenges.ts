@@ -1419,10 +1419,111 @@ func ExecuteBounded(ctx context.Context, cfg PoolConfig, items []Task) []Result 
 }
 `,
     },
-    verificationTestCode: `func TestExecuteBoundedProcessesAllTasks(t *testing.T) {}
-func TestExecuteBoundedCancelsCleanlyWithoutGoroutineLeak(t *testing.T) {}
+    verificationTestCode: `package pool
+
+import (
+	"context"
+	"errors"
+	"runtime"
+	"testing"
+	"time"
+)
+
+func TestExecuteBoundedProcessesAllTasks(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	tasks := []Task{
+		{ID: "t1", Run: func(ctx context.Context) (int, error) { return 10, nil }},
+		{ID: "t2", Run: func(ctx context.Context) (int, error) { return 20, nil }},
+		{ID: "t3", Run: func(ctx context.Context) (int, error) { return 0, errors.New("boom") }},
+	}
+
+	results := ExecuteBounded(ctx, PoolConfig{MaxWorkers: 2}, tasks)
+	if len(results) != 3 {
+		t.Fatalf("expected 3 results, got %d", len(results))
+	}
+	sum := 0
+	errCount := 0
+	for _, r := range results {
+		sum += r.Value
+		if r.Err != nil {
+			errCount++
+		}
+	}
+	if sum != 30 || errCount != 1 {
+		t.Fatalf("unexpected sum=%d errCount=%d", sum, errCount)
+	}
+}
+
+func TestExecuteBoundedCancelsCleanlyWithoutGoroutineLeak(t *testing.T) {
+	before := runtime.NumGoroutine()
+	ctx, cancel := context.WithCancel(context.Background())
+
+	tasks := []Task{
+		{ID: "slow1", Run: func(ctx context.Context) (int, error) {
+			select {
+			case <-ctx.Done():
+				return 0, ctx.Err()
+			case <-time.After(150 * time.Millisecond):
+				return 1, nil
+			}
+		}},
+		{ID: "slow2", Run: func(ctx context.Context) (int, error) {
+			select {
+			case <-ctx.Done():
+				return 0, ctx.Err()
+			case <-time.After(150 * time.Millisecond):
+				return 2, nil
+			}
+		}},
+	}
+
+	go func() {
+		time.Sleep(15 * time.Millisecond)
+		cancel()
+	}()
+
+	_ = ExecuteBounded(ctx, PoolConfig{MaxWorkers: 2}, tasks)
+	time.Sleep(50 * time.Millisecond)
+	after := runtime.NumGoroutine()
+	if after > before+2 {
+		t.Fatalf("goroutine leak detected: before=%d after=%d", before, after)
+	}
+}
 `,
-    hiddenTestCode: `func TestExecuteBoundedHandlesNonPositiveWorkers(t *testing.T) {}
+    hiddenTestCode: `package pool
+
+import (
+	"context"
+	"testing"
+	"time"
+)
+
+func TestExecuteBoundedHandlesNonPositiveWorkers(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	tasks := []Task{
+		{ID: "w1", Run: func(ctx context.Context) (int, error) { return 7, nil }},
+		{ID: "w2", Run: func(ctx context.Context) (int, error) { return 5, nil }},
+	}
+
+	zeroRes := ExecuteBounded(ctx, PoolConfig{MaxWorkers: 0}, tasks)
+	if len(zeroRes) != 2 {
+		t.Fatalf("expected 2 results for MaxWorkers=0, got %d", len(zeroRes))
+	}
+
+	negRes := ExecuteBounded(ctx, PoolConfig{MaxWorkers: -3}, tasks)
+	if len(negRes) != 2 {
+		t.Fatalf("expected 2 results for MaxWorkers=-3, got %d", len(negRes))
+	}
+
+	emptyRes := ExecuteBounded(ctx, PoolConfig{MaxWorkers: 2}, nil)
+	if len(emptyRes) != 0 {
+		t.Fatalf("expected 0 results for empty items, got %d", len(emptyRes))
+	}
+}
 `,
     acceptanceCriteria: [
       "Selects on <-ctx.Done() during result send to eliminate worker goroutine leaks",
@@ -1551,7 +1652,6 @@ export function toFlagshipPracticeChallenge(
     primaryFilePath: spec.primaryFilePath,
     aiPolicyMode: "flawed_junior",
     verificationTestCode: spec.verificationTestCode,
-    solutionTemplate: spec.referenceFiles[spec.primaryFilePath],
     hints: spec.hints,
     simulatedAiBudgetUsd: 0.25,
     tags: spec.tags,

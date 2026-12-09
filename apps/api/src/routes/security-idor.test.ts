@@ -3,6 +3,7 @@ import type { FastifyInstance } from "fastify";
 import { buildApp } from "../app.js";
 import { AuthService } from "../services/auth.js";
 import { defaultTokenGuard } from "./invitations.js";
+import { getProvisioningHeaders } from "../test-helpers/auth-helper.js";
 
 describe("Adversarial Multi-Tenant Security & IDOR Attack Suite", () => {
   let app: FastifyInstance;
@@ -50,6 +51,7 @@ describe("Adversarial Multi-Tenant Security & IDOR Attack Suite", () => {
     const orgAlphaRes = await app.inject({
       method: "POST",
       url: "/api/v1/organizations",
+      headers: getProvisioningHeaders(app),
       payload: {
         name: "Tenant Alpha Corp",
         slug: "alpha-corp",
@@ -95,6 +97,7 @@ describe("Adversarial Multi-Tenant Security & IDOR Attack Suite", () => {
     const orgBetaRes = await app.inject({
       method: "POST",
       url: "/api/v1/organizations",
+      headers: getProvisioningHeaders(app),
       payload: {
         name: "Tenant Beta Ltd",
         slug: "beta-ltd",

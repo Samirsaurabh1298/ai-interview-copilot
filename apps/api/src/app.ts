@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fastify, { type FastifyInstance } from "fastify";
 import cors from "@fastify/cors";
 import { AIOrchestrationService, MockAIProvider } from "@ai-copilot/ai-core";
@@ -9,7 +10,6 @@ import { answersRoutes } from "./routes/answers.js";
 import { providersRoutes } from "./routes/providers.js";
 import { extractionRoutes } from "./routes/extraction.js";
 import { validationRoutes } from "./routes/validation.js";
-import { contextRoutes } from "./routes/context.js";
 import { usageRoutes } from "./routes/usage.js";
 import { assessmentRoutes } from "./routes/assessment.js";
 import { organizationsRoutes } from "./routes/organizations.js";
@@ -31,7 +31,7 @@ import { proctorRoutes } from "./routes/proctor.js";
 import { UsageLedgerService } from "./services/ledger.js";
 import { AIUsageGatewayService } from "./services/gateway.js";
 import { OrganizationService } from "./services/organization.js";
-import { AuthService, TokenRevokedError } from "./services/auth.js";
+import { AuthService, AuthenticationError, TokenRevokedError } from "./services/auth.js";
 import { RunnerExecutionCoordinator } from "./services/runner-coordinator.js";
 import { AssessmentTemplateService } from "./services/template.js";
 import { AssessmentVersioningService } from "./services/versioning.js";
@@ -313,26 +313,86 @@ export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
     retentionProcessor.stop();
   });
 
+  const runtimeProvisioningSecret =
+    config.ADMIN_PROVISIONING_SECRET ||
+    (config.NODE_ENV === "test"
+      ? crypto.randomBytes(32).toString("hex")
+      : process.env.ADMIN_PROVISIONING_SECRET);
+
+  if (config.NODE_ENV !== "production" && config.APP_ENV !== "pilot") {
+    // Seed default local/test organization cleanly so /auth/token & tests can authenticate without GET /organizations
+    orgService.listOrganizations();
+  }
+
+  app.decorate("orgService", orgService);
+  app.decorate("authService", authService);
+  app.decorate("provisioningSecret", runtimeProvisioningSecret);
+  app.decorate("gateway", gateway);
   app.decorate("sessionService", sessionService);
   app.decorate("invitationService", invitationService);
   app.decorate("submissionService", submissionService);
   app.decorate("expiryProcessor", expiryProcessor);
   app.decorate("retentionProcessor", retentionProcessor);
 
-  // Global preHandler enforcing database-backed JWT token_version revocation (LOOP 12.0.1)
-  app.addHook("preHandler", async (request, reply) => {
-    const authHeader = request.headers.authorization;
-    if (!authHeader) return;
+  function isPublicEndpoint(method: string, pathname: string): boolean {
+    if (method === "OPTIONS") return true;
+    if (method === "GET" && pathname === "/health") return true;
+    if (method === "POST" && pathname === "/api/v1/auth/magic-link/request") return true;
+    if (method === "POST" && pathname === "/api/v1/auth/magic-link/verify") return true;
+    if (method === "POST" && pathname === "/api/v1/auth/token") return true;
+    if (method === "GET" && /^\/api\/v1\/invitations\/verify\/[^/]+$/.test(pathname)) return true;
+    if (method === "POST" && /^\/api\/v1\/invitations\/accept\/[^/]+$/.test(pathname)) return true;
+    return false;
+  }
 
-    let authContext;
-    try {
-      authContext = authService.parseAuthHeader(authHeader);
-    } catch {
+  function hasValidProvisioningSecret(headerVal: string | string[] | undefined): boolean {
+    const configured = runtimeProvisioningSecret;
+    if (!configured || typeof headerVal !== "string") return false;
+    const expected = Buffer.from(configured, "utf8");
+    const provided = Buffer.from(headerVal, "utf8");
+    return expected.length === provided.length && crypto.timingSafeEqual(expected, provided);
+  }
+
+  // Global Default-Deny preHandler enforcing JWT presence, signature, and DB revocation (LOOP 15.0.1)
+  app.addHook("preHandler", async (request, reply) => {
+    const pathname = request.url.split("?")[0] || "/";
+    if (isPublicEndpoint(request.method, pathname)) {
       return;
     }
 
+    if (
+      request.method === "POST" &&
+      pathname === "/api/v1/organizations" &&
+      !request.headers.authorization &&
+      hasValidProvisioningSecret(request.headers["x-provisioning-secret"])
+    ) {
+      return;
+    }
+
+    let authHeader = request.headers.authorization;
+    if (
+      !authHeader &&
+      request.method === "GET" &&
+      /^\/api\/v1\/sessions\/[^/]+\/report\/export$/.test(pathname) &&
+      config.NODE_ENV !== "production"
+    ) {
+      const qToken = (request.query as { token?: string } | undefined)?.token;
+      if (qToken) {
+        authHeader = `Bearer ${qToken}`;
+      }
+    }
+
+    if (!authHeader) {
+      return reply.status(401).send({
+        error: "UNAUTHORIZED",
+        message: "Authentication required",
+      });
+    }
+
     try {
+      const authContext = authService.parseAuthHeader(authHeader);
       await authService.verifyTokenNotRevoked(authContext);
+      (request as { auth?: typeof authContext }).auth = authContext;
     } catch (err: unknown) {
       if (
         err instanceof TokenRevokedError ||
@@ -346,7 +406,16 @@ export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
               : "Authentication token has been revoked. Please sign in again.",
         });
       }
-      throw err;
+      if (err instanceof AuthenticationError || err instanceof Error) {
+        return reply.status(401).send({
+          error: "UNAUTHORIZED",
+          message: err.message || "Authentication failed",
+        });
+      }
+      return reply.status(401).send({
+        error: "UNAUTHORIZED",
+        message: "Authentication failed",
+      });
     }
   });
 
@@ -501,19 +570,18 @@ export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
     runnerCoordinator,
   });
 
-  await app.register(contextRoutes, {
-    prefix: "/api/v1/context",
-  });
-
   await app.register(usageRoutes, {
     prefix: "/api/v1/usage",
     ledger,
+    authService,
   });
 
   await app.register(assessmentRoutes, {
     prefix: "/api/v1/assessment",
     gateway,
     ledger,
+    sessionService,
+    authService,
   });
 
   return app;

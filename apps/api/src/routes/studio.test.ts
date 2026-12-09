@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { buildApp } from "../app.js";
 import { loadConfig } from "../config.js";
+import { createAuthedTestOrg } from "../test-helpers/auth-helper.js";
 
 describe("Company Assessment Studio Integration Tests (LOOP 6)", () => {
   let app: FastifyInstance;
@@ -19,22 +20,14 @@ describe("Company Assessment Studio Integration Tests (LOOP 6)", () => {
   });
 
   it("authors, publishes, and delivers a multi-task assessment with hidden test scrubbing and AI policy enforcement", async () => {
-    const orgId = "org_studio_test_" + Date.now();
-
-    // 1. Create Organization
-    const orgRes = await app.inject({
-      method: "POST",
-      url: "/api/v1/organizations",
-      payload: {
-        name: "Acme Cloud Infrastructure Inc.",
-        slug: "acme-cloud-" + Date.now(),
-        ownerEmail: "lead@acmecloud.com",
-        ownerName: "Tech Lead",
-        plan: "enterprise",
-      },
+    // 1. Create Organization & Owner JWT
+    const { organization: org, token: ownerToken } = await createAuthedTestOrg(app, {
+      name: "Acme Cloud Infrastructure Inc.",
+      slug: "acme-cloud-" + Date.now(),
+      ownerEmail: "lead@acmecloud.com",
+      ownerName: "Tech Lead",
+      plan: "enterprise",
     });
-    expect(orgRes.statusCode).toBe(201);
-    const { organization: org } = JSON.parse(orgRes.body);
 
     // 2. Author Multi-Task Assessment via Studio
     const studioTasks = [
@@ -106,6 +99,7 @@ describe("Company Assessment Studio Integration Tests (LOOP 6)", () => {
     const createTemplateRes = await app.inject({
       method: "POST",
       url: "/api/v1/templates",
+      headers: { Authorization: `Bearer ${ownerToken}` },
       payload: {
         organizationId: org.id,
         title: "Staff Distributed Systems Engineer Assessment",
@@ -135,6 +129,7 @@ describe("Company Assessment Studio Integration Tests (LOOP 6)", () => {
     const publishRes = await app.inject({
       method: "POST",
       url: `/api/v1/templates/${template.id}/versions`,
+      headers: { Authorization: `Bearer ${ownerToken}` },
       payload: {
         organizationId: org.id,
         templateId: template.id,
@@ -153,6 +148,7 @@ describe("Company Assessment Studio Integration Tests (LOOP 6)", () => {
     const inviteRes = await app.inject({
       method: "POST",
       url: "/api/v1/invitations",
+      headers: { Authorization: `Bearer ${ownerToken}` },
       payload: {
         organizationId: org.id,
         templateId: template.id,
@@ -215,6 +211,25 @@ describe("Company Assessment Studio Integration Tests (LOOP 6)", () => {
     expect(aiBlockedRes.statusCode).toBe(403);
     const aiBlockedBody = JSON.parse(aiBlockedRes.body);
     expect(aiBlockedBody.error).toBe("AI_PROHIBITED_FOR_TASK");
+
+    // Cannot cherry-pick task_code_rate_limiter while task_qset_arch is active
+    const mismatchRes = await app.inject({
+      method: "POST",
+      url: `/api/v1/answers/generate?sessionId=${sessionId}&taskId=task_code_rate_limiter`,
+      headers: { authorization: `Bearer ${candidateToken}` },
+      payload: { task: "debug", question: "Skip to section 2?" },
+    });
+    expect(mismatchRes.statusCode).toBe(403);
+    expect(JSON.parse(mismatchRes.body).error).toBe("TASK_NOT_ACTIVE");
+
+    // Legitimately switch active task to Section 2 on server
+    const switchRes = await app.inject({
+      method: "POST",
+      url: `/api/v1/sessions/${sessionId}/active-task`,
+      headers: { authorization: `Bearer ${candidateToken}` },
+      payload: { taskId: "task_code_rate_limiter" },
+    });
+    expect(switchRes.statusCode).toBe(200);
 
     // Section 2 has aiPolicy.mode = "full_copilot" (Permitted)
     const aiAllowedRes = await app.inject({

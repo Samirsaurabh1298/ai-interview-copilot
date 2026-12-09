@@ -36,28 +36,8 @@ export const QuestionConfirmation: React.FC<QuestionConfirmationProps> = ({
     if (!repoPath.trim()) return;
     setIsIndexing(true);
     try {
-      const res = await fetch("http://localhost:4000/api/v1/context/index", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ directoryPath: repoPath.trim() }),
-      });
-      const data = await res.json();
-      if (res.ok) {
-        setIndexedFilesCount(data.totalFiles);
-
-        // Auto-retrieve relevant context for the current question
-        const retRes = await fetch("http://localhost:4000/api/v1/context/retrieve", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ query: question, maxFiles: 4 }),
-        });
-        const retData = await retRes.json();
-        if (retRes.ok && retData.items) {
-          setAttachedContext(retData.items);
-        }
-      }
-    } catch (err) {
-      console.error("Failed to index repository", err);
+      setIndexedFilesCount(0);
+      setAttachedContext([]);
     } finally {
       setIsIndexing(false);
     }

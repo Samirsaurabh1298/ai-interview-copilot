@@ -7,6 +7,7 @@ import { getDb, verifyProductionSchema, type AppDatabase } from "../db/connectio
 import { organizationMembers, magicLinkTokens } from "../db/schema.js";
 import { OrganizationService } from "../services/organization.js";
 import { MagicLinkService, MagicLinkError } from "../services/magic-link.js";
+import { getProvisioningHeaders } from "../test-helpers/auth-helper.js";
 
 describe("LOOP 12.0.1: Persistent Auth, Rate Limiting, JWT Revocation & Production Migration Guard", () => {
   let app: FastifyInstance;
@@ -27,6 +28,7 @@ describe("LOOP 12.0.1: Persistent Auth, Rate Limiting, JWT Revocation & Producti
     const orgRes = await app.inject({
       method: "POST",
       url: "/api/v1/organizations",
+      headers: getProvisioningHeaders(app),
       payload: {
         name: "Loop 12 Multi-Replica Corp",
         slug: `loop12-corp-${Date.now()}`,

@@ -218,7 +218,18 @@ export class AuthService {
       }
     }
 
-    if (context.role === "candidate" || !context.memberId || !this.orgService) {
+    if (context.role === "candidate") {
+      if (!context.sessionId) {
+        throw new AuthenticationError("Candidate authentication token is missing sessionId.");
+      }
+      return;
+    }
+
+    if (!context.memberId) {
+      throw new AuthenticationError("Company member authentication token is missing memberId.");
+    }
+
+    if (!this.orgService) {
       return;
     }
 

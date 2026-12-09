@@ -96,12 +96,15 @@ export const authRoutes: FastifyPluginAsync<{
 
     const { organizationId, email } = parse.data;
 
-    // Production & Pilot Hardening: Persona switching without credentials is strictly disabled in production and pilot
+    // Production & Pilot Hardening: Persona switching without credentials is strictly disabled
+    // unless ALLOW_DEMO_LOGIN === "true" explicitly (prevents "false" from evaluating truthy).
     const isProductionOrPilot =
       process.env.NODE_ENV === "production" ||
       process.env.APP_ENV === "pilot" ||
       process.env.APP_ENV === "production";
-    if (isProductionOrPilot && !process.env.ALLOW_DEMO_LOGIN) {
+    const explicitDemoSetting = process.env.ALLOW_DEMO_LOGIN;
+    const allowDemoLogin = explicitDemoSetting === "true";
+    if (explicitDemoSetting === "false" || (isProductionOrPilot && !allowDemoLogin)) {
       return reply.status(403).send({
         error: "DEMO_LOGIN_DISABLED_IN_PRODUCTION",
         message: "Direct persona token generation without credentials is disabled in production and pilot environments.",

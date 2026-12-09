@@ -4,6 +4,7 @@ import { buildApp } from "../app.js";
 import { loadConfig } from "../config.js";
 import { AIUsageGatewayService } from "../services/gateway.js";
 import { RunnerJobRepository } from "../repositories/runner-job.repo.js";
+import { createAuthedTestOrg } from "../test-helpers/auth-helper.js";
 
 describe("LOOP 12.0.2: Runner Bounded Queue, Budget Guardrails & TypeScript Ergonomics", () => {
   let app: FastifyInstance;
@@ -18,25 +19,13 @@ describe("LOOP 12.0.2: Runner Bounded Queue, Budget Guardrails & TypeScript Ergo
     app = await buildApp(config);
     await app.ready();
 
-    const orgRes = await app.inject({
-      method: "POST",
-      url: "/api/v1/organizations",
-      payload: {
-        name: "Loop 12.2 Org",
-        slug: "loop122-org-" + Date.now(),
-        ownerEmail: "loop122@test.local",
-        ownerName: "Loop 122 Owner",
-      },
+    const created = await createAuthedTestOrg(app, {
+      name: "Loop 12.2 Org",
+      slug: "loop122-org-" + Date.now(),
+      ownerEmail: "loop122@test.local",
+      ownerName: "Loop 122 Owner",
     });
-    const tokRes = await app.inject({
-      method: "POST",
-      url: "/api/v1/auth/token",
-      payload: {
-        organizationId: orgRes.json().organization.id,
-        email: "loop122@test.local",
-      },
-    });
-    memberToken = tokRes.json().token;
+    memberToken = created.token;
   });
 
   afterAll(async () => {
@@ -206,17 +195,10 @@ function busyWait() {
 
     // Exhaustion check through /api/v1/answers/generate
     const tightSessionId = `sess_answers_guard_${Date.now()}`;
-    await app.inject({
-      method: "POST",
-      url: "/api/v1/assessment/session",
-      payload: {
-        sessionId: tightSessionId,
-        policy: {
-          allowedProvider: "groq",
-          allowedModel: "openai/gpt-oss-120b",
-          maxBudgetUsd: 0.001,
-        },
-      },
+    (app as any).gateway.initializeSession(tightSessionId, {
+      allowedProvider: "groq",
+      allowedModel: "openai/gpt-oss-120b",
+      maxBudgetUsd: 0.001,
     });
 
     // Request with flawed_junior mode reserves >= $0.001 floor (or 700 + headroom on gpt-oss-120b)

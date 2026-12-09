@@ -25,14 +25,37 @@ export const organizationsRoutes: FastifyPluginAsync<{
 }> = async (fastify, opts) => {
   const { orgService, authService } = opts;
 
-  // 0. List Organizations
-  fastify.get("/", async (_request, reply) => {
-    const list = orgService.listOrganizations();
+  // 0. List Organizations (Scoped strictly to caller's own organization)
+  fastify.get("/", async (request, reply) => {
+    const auth = (request as { auth?: ReturnType<AuthService["parseAuthHeader"]> }).auth;
+    if (!auth) {
+      return reply.status(401).send({ error: "UNAUTHORIZED", message: "Authentication required" });
+    }
+    if (authService) {
+      try {
+        authService.assertCompanyMember(auth);
+      } catch (err) {
+        return reply.status(403).send({
+          error: "FORBIDDEN",
+          message: err instanceof Error ? err.message : "Forbidden",
+        });
+      }
+    }
+    const org = orgService.getOrganizationById(auth.organizationId);
+    const list = org ? [org] : [];
     return reply.status(200).send({ organizations: list, total: list.length });
   });
 
-  // 1. Create Organization
+  // 1. Create Organization (Authenticated provisioning secret or platform owner/admin)
   fastify.post("/", async (request, reply) => {
+    const auth = (request as { auth?: ReturnType<AuthService["parseAuthHeader"]> }).auth;
+    if (auth && !["owner", "admin"].includes(auth.role)) {
+      return reply.status(403).send({
+        error: "FORBIDDEN",
+        message: `Role '${auth.role}' is not authorized to provision organizations`,
+      });
+    }
+
     const parse = CreateOrganizationRequestSchema.safeParse(request.body);
     if (!parse.success) {
       return reply.status(400).send({
@@ -55,9 +78,25 @@ export const organizationsRoutes: FastifyPluginAsync<{
     }
   });
 
-  // 2. Get Organization by ID
+  // 2. Get Organization by ID (Tenant & Company Member Guarded)
   fastify.get("/:orgId", async (request, reply) => {
     const { orgId } = request.params as { orgId: string };
+    const auth = (request as { auth?: ReturnType<AuthService["parseAuthHeader"]> }).auth;
+    if (!auth) {
+      return reply.status(401).send({ error: "UNAUTHORIZED", message: "Authentication required" });
+    }
+    try {
+      if (authService) {
+        authService.assertCompanyMember(auth);
+        authService.assertTenantAccess(auth, orgId);
+      }
+    } catch (err) {
+      return reply.status(403).send({
+        error: "FORBIDDEN",
+        message: err instanceof Error ? err.message : "Forbidden",
+      });
+    }
+
     const org = orgService.getOrganizationById(orgId);
     if (!org) {
       return reply.status(404).send({
@@ -68,14 +107,29 @@ export const organizationsRoutes: FastifyPluginAsync<{
     return reply.status(200).send(org);
   });
 
-  // 3. Resolve Organization by Slug
+  // 3. Resolve Organization by Slug (Tenant & Company Member Guarded)
   fastify.get("/by-slug/:slug", async (request, reply) => {
     const { slug } = request.params as { slug: string };
+    const auth = (request as { auth?: ReturnType<AuthService["parseAuthHeader"]> }).auth;
+    if (!auth) {
+      return reply.status(401).send({ error: "UNAUTHORIZED", message: "Authentication required" });
+    }
     const org = orgService.getOrganizationBySlug(slug);
     if (!org) {
       return reply.status(404).send({
         error: "ORGANIZATION_NOT_FOUND",
         message: `Organization with slug '${slug}' not found`,
+      });
+    }
+    try {
+      if (authService) {
+        authService.assertCompanyMember(auth);
+        authService.assertTenantAccess(auth, org.id);
+      }
+    } catch (err) {
+      return reply.status(403).send({
+        error: "FORBIDDEN",
+        message: err instanceof Error ? err.message : "Forbidden",
       });
     }
     return reply.status(200).send(org);
@@ -84,6 +138,10 @@ export const organizationsRoutes: FastifyPluginAsync<{
   // 4. Invite / Add Member (Tenant & Role Guarded)
   fastify.post("/:orgId/members", async (request, reply) => {
     const { orgId } = request.params as { orgId: string };
+    const auth = (request as { auth?: ReturnType<AuthService["parseAuthHeader"]> }).auth;
+    if (!auth) {
+      return reply.status(401).send({ error: "UNAUTHORIZED", message: "Authentication required" });
+    }
     const parse = InviteMemberRequestSchema.safeParse(request.body);
     if (!parse.success) {
       return reply.status(400).send({
@@ -93,8 +151,7 @@ export const organizationsRoutes: FastifyPluginAsync<{
     }
 
     try {
-      if (authService && request.headers.authorization) {
-        const auth = authService.parseAuthHeader(request.headers.authorization);
+      if (authService) {
         authService.assertTenantAccess(auth, orgId);
         if (!["owner", "admin"].includes(auth.role)) {
           return reply.status(403).send({
@@ -123,9 +180,12 @@ export const organizationsRoutes: FastifyPluginAsync<{
   // 5. List Members (Tenant Guarded)
   fastify.get("/:orgId/members", async (request, reply) => {
     const { orgId } = request.params as { orgId: string };
+    const auth = (request as { auth?: ReturnType<AuthService["parseAuthHeader"]> }).auth;
+    if (!auth) {
+      return reply.status(401).send({ error: "UNAUTHORIZED", message: "Authentication required" });
+    }
     try {
-      if (authService && request.headers.authorization) {
-        const auth = authService.parseAuthHeader(request.headers.authorization);
+      if (authService) {
         authService.assertTenantAccess(auth, orgId);
         authService.assertCompanyMember(auth);
       }
@@ -146,6 +206,10 @@ export const organizationsRoutes: FastifyPluginAsync<{
   // 6. Update Member Role (Tenant & Role Guarded)
   fastify.patch("/:orgId/members/:memberId", async (request, reply) => {
     const { orgId, memberId } = request.params as { orgId: string; memberId: string };
+    const auth = (request as { auth?: ReturnType<AuthService["parseAuthHeader"]> }).auth;
+    if (!auth) {
+      return reply.status(401).send({ error: "UNAUTHORIZED", message: "Authentication required" });
+    }
     const parse = UpdateMemberRoleRequestSchema.safeParse(request.body);
     if (!parse.success) {
       return reply.status(400).send({
@@ -155,8 +219,7 @@ export const organizationsRoutes: FastifyPluginAsync<{
     }
 
     try {
-      if (authService && request.headers.authorization) {
-        const auth = authService.parseAuthHeader(request.headers.authorization);
+      if (authService) {
         authService.assertTenantAccess(auth, orgId);
         if (!["owner", "admin"].includes(auth.role)) {
           return reply.status(403).send({
@@ -188,9 +251,12 @@ export const organizationsRoutes: FastifyPluginAsync<{
   // 7. Remove Member (Tenant & Role Guarded)
   fastify.delete("/:orgId/members/:memberId", async (request, reply) => {
     const { orgId, memberId } = request.params as { orgId: string; memberId: string };
+    const auth = (request as { auth?: ReturnType<AuthService["parseAuthHeader"]> }).auth;
+    if (!auth) {
+      return reply.status(401).send({ error: "UNAUTHORIZED", message: "Authentication required" });
+    }
     try {
-      if (authService && request.headers.authorization) {
-        const auth = authService.parseAuthHeader(request.headers.authorization);
+      if (authService) {
         authService.assertTenantAccess(auth, orgId);
         if (!["owner", "admin"].includes(auth.role)) {
           return reply.status(403).send({
@@ -222,6 +288,10 @@ export const organizationsRoutes: FastifyPluginAsync<{
   // 8. Update Organization Data Retention Policy (Owner / Admin Only)
   fastify.patch("/:orgId/retention", async (request, reply) => {
     const { orgId } = request.params as { orgId: string };
+    const auth = (request as { auth?: ReturnType<AuthService["parseAuthHeader"]> }).auth;
+    if (!auth) {
+      return reply.status(401).send({ error: "UNAUTHORIZED", message: "Authentication required" });
+    }
     const parse = UpdateRetentionPolicyRequestSchema.safeParse(request.body);
     if (!parse.success) {
       return reply.status(400).send({
@@ -231,8 +301,7 @@ export const organizationsRoutes: FastifyPluginAsync<{
     }
 
     try {
-      if (authService && request.headers.authorization) {
-        const auth = authService.parseAuthHeader(request.headers.authorization);
+      if (authService) {
         authService.assertTenantAccess(auth, orgId);
         if (!["owner", "admin"].includes(auth.role)) {
           return reply.status(403).send({

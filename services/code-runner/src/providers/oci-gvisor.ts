@@ -1,4 +1,5 @@
-import { spawnSync, spawn } from "node:child_process";
+import crypto from "node:crypto";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -6,6 +7,7 @@ import type {
   CodeValidationRequest,
   CodeValidationResponse,
   LanguageRuntimeProfile,
+  SingleTestResult,
 } from "@ai-copilot/contracts";
 import { LANGUAGE_RUNTIME_PROFILES } from "@ai-copilot/contracts";
 import type { ExecutionProvider, ExecutionEnvironmentInfo } from "./types.js";
@@ -13,6 +15,13 @@ import {
   materializeWorkspaceFiles,
   WorkspaceValidationError,
 } from "../workspace-materializer.js";
+import {
+  prepareJsTsHarnessWorkspace,
+  preparePythonHarnessWorkspace,
+  parseMarkerResults,
+  type MarkerPair,
+} from "../runner.js";
+import { prepareGoWorkspace, parseGoTestOutput } from "../compilers.js";
 
 export class OciGvisorExecutionProvider implements ExecutionProvider {
   public readonly name = "oci-gvisor";
@@ -194,12 +203,20 @@ export class OciGvisorExecutionProvider implements ExecutionProvider {
 
     const startTime = Date.now();
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ai-copilot-oci-"));
+    const lang = (request.language || "typescript").toLowerCase().trim();
+    const resultNonce = crypto.randomBytes(16).toString("hex");
+    const markers: MarkerPair = {
+      resultsStartMarker: `###RESULTS_${resultNonce}_START###`,
+      resultsEndMarker: `###RESULTS_${resultNonce}_END###`,
+    };
 
     try {
-      // Materialize multi-file virtual repository if provided
-      if (request.files && Object.keys(request.files).length > 0) {
+      const hasFiles = Boolean(request.files && Object.keys(request.files).length > 0);
+      let materializedRelFiles: string[] = [];
+
+      if (hasFiles && request.files && lang !== "go") {
         try {
-          materializeWorkspaceFiles(tmpDir, request.files);
+          materializedRelFiles = materializeWorkspaceFiles(tmpDir, request.files);
         } catch (err: unknown) {
           if (err instanceof WorkspaceValidationError) {
             return {
@@ -218,12 +235,86 @@ export class OciGvisorExecutionProvider implements ExecutionProvider {
         }
       }
 
-      // Write solution and test harness files into ephemeral scratch directory
-      const solutionFile = path.join(tmpDir, "solution_code.txt");
-      fs.writeFileSync(solutionFile, request.code ?? "", "utf8");
-
-      const testFile = path.join(tmpDir, "test_code.txt");
-      fs.writeFileSync(testFile, request.testCode, "utf8");
+      let containerCmd: string[];
+      if (lang === "typescript" || lang === "javascript") {
+        const prepared = prepareJsTsHarnessWorkspace({
+          tmpDir,
+          request,
+          materializedRelFiles,
+          language: lang as "typescript" | "javascript",
+          markers,
+        });
+        if (!prepared.ok) {
+          return prepared.response;
+        }
+        containerCmd = [
+          "node",
+          "--permission",
+          "--allow-fs-read=/workspace",
+          "--allow-fs-write=/workspace",
+          "--disallow-code-generation-from-strings",
+          "--no-addons",
+          "--no-warnings",
+          `--max-old-space-size=${Math.min(request.memoryLimitMb || profile.memoryLimitMb, 512)}`,
+          `/workspace/${path.basename(prepared.entryMjsPath)}`,
+        ];
+      } else if (lang === "python") {
+        const prepared = preparePythonHarnessWorkspace({
+          tmpDir,
+          request,
+          hasFiles,
+          markers,
+        });
+        if (!prepared.ok) {
+          return prepared.response;
+        }
+        containerCmd = ["python3", "-u", "/workspace/runner.py"];
+      } else if (lang === "go") {
+        const prepErr = prepareGoWorkspace(tmpDir, request);
+        if (prepErr) {
+          return prepErr;
+        }
+        containerCmd = [
+          "sh",
+          "-lc",
+          "GOPROXY=off GONOSUMDB=* GOCACHE=/tmp/.gocache GOPATH=/tmp/.gopath go test -v ./...",
+        ];
+      } else if (lang === "java") {
+        fs.writeFileSync(path.join(tmpDir, "Solution.java"), request.code ?? "", "utf8");
+        fs.writeFileSync(path.join(tmpDir, "SolutionTest.java"), request.testCode, "utf8");
+        containerCmd = [
+          "sh",
+          "-lc",
+          "javac -d /tmp /workspace/Solution.java /workspace/SolutionTest.java && java -cp /tmp SolutionTest",
+        ];
+      } else if (lang === "cpp") {
+        fs.writeFileSync(path.join(tmpDir, "solution.cpp"), request.code ?? "", "utf8");
+        fs.writeFileSync(path.join(tmpDir, "test.cpp"), request.testCode, "utf8");
+        containerCmd = [
+          "sh",
+          "-lc",
+          "g++ -std=c++20 -O2 /workspace/solution.cpp /workspace/test.cpp -o /tmp/test_bin && /tmp/test_bin",
+        ];
+      } else if (lang === "rust") {
+        fs.writeFileSync(
+          path.join(tmpDir, "Cargo.toml"),
+          '[package]\nname = "solution"\nversion = "0.1.0"\nedition = "2021"\n',
+          "utf8"
+        );
+        fs.mkdirSync(path.join(tmpDir, "src"), { recursive: true });
+        fs.writeFileSync(
+          path.join(tmpDir, "src", "lib.rs"),
+          `${request.code ?? ""}\n\n#[cfg(test)]\nmod tests {\n${request.testCode}\n}`,
+          "utf8"
+        );
+        containerCmd = [
+          "sh",
+          "-lc",
+          "CARGO_HOME=/tmp/.cargo cargo test --offline --quiet",
+        ];
+      } else {
+        throw new Error(`Unsupported OCI sandbox language: ${request.language}`);
+      }
 
       // Construct hardened OCI run arguments
       const args: string[] = [
@@ -234,7 +325,7 @@ export class OciGvisorExecutionProvider implements ExecutionProvider {
         `--cpus=${profile.cpuQuota}`,
         `--pids-limit=${profile.pidLimit}`,
         "--read-only", // Read-only root filesystem
-        "--tmpfs=/tmp:rw,noexec,nosuid,size=32m",
+        "--tmpfs=/tmp:rw,exec,nosuid,size=64m",
         "--user=1000:1000", // Non-root execution
         "-v",
         `${tmpDir}:/workspace:rw`,
@@ -246,7 +337,7 @@ export class OciGvisorExecutionProvider implements ExecutionProvider {
         args.splice(1, 0, "--runtime=runsc");
       }
 
-      args.push(profile.imageDigest);
+      args.push(profile.imageDigest, ...containerCmd);
 
       // Execute container with strict execution timeout
       const child = spawnSync(env.containerEngine, args, {
@@ -256,17 +347,32 @@ export class OciGvisorExecutionProvider implements ExecutionProvider {
       });
 
       const durationMs = Date.now() - startTime;
-      const stdout = child.stdout || "";
+      const rawStdout = child.stdout || "";
       const stderr = child.stderr || "";
+
+      let tests: SingleTestResult[] = [];
+      let cleanedStdout = rawStdout.trim();
+      if (lang === "typescript" || lang === "javascript" || lang === "python") {
+        const parsed = parseMarkerResults(rawStdout, markers);
+        tests = parsed.tests;
+        cleanedStdout = parsed.cleanedStdout;
+      } else if (lang === "go") {
+        tests = parseGoTestOutput(rawStdout);
+      }
+
+      const testsOk =
+        lang === "typescript" || lang === "javascript" || lang === "python"
+          ? tests.length > 0 && tests.every((t) => t.passed)
+          : tests.length === 0 || tests.every((t) => t.passed);
 
       return {
         success: child.status === 0,
-        passed: child.status === 0,
+        passed: child.status === 0 && testsOk,
         exitCode: child.status ?? 1,
-        stdout: stdout.trim(),
+        stdout: cleanedStdout,
         stderr: stderr.trim(),
         durationMs,
-        tests: [],
+        tests,
         sandboxed: true,
         error: child.error?.message,
       };
