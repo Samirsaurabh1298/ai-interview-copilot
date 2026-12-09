@@ -181,14 +181,32 @@ describe("Proctor Controls & Incident Handling Routes (Task 15)", () => {
     expect(JSON.parse(resumeRes.body).error).toBe("UNAUTHORIZED");
   });
 
-  it("erases candidate data upon authorized request and returns honest retention disclaimer (LOOP 10.0.1 Invariant 6)", async () => {
+  it("blocks candidate self-erasure, accepts non-destructive erasure request, and executes hard erasure only for owner/admin (LOOP 10.0.1 / LOOP 15.0.3)", async () => {
     const { session, interviewerToken, candidateToken } = await createTestSession();
+    const { token: ownerToken } = await getSeededAcmeAuth(app, "lead@acme.corp");
 
-    // 1. Candidate requests their own data erasure
-    const eraseRes = await app.inject({
+    // 1. Candidate CANNOT hard-delete session integrity/proctor evidence directly
+    const candidateDeleteRes = await app.inject({
       method: "DELETE",
       url: `/api/v1/sessions/${session.id}/data`,
       headers: { Authorization: `Bearer ${candidateToken}` },
+    });
+    expect(candidateDeleteRes.statusCode).toBe(403);
+
+    // 2. Candidate CAN submit non-destructive erasure request intake
+    const requestRes = await app.inject({
+      method: "POST",
+      url: `/api/v1/sessions/${session.id}/erasure-request`,
+      headers: { Authorization: `Bearer ${candidateToken}` },
+    });
+    expect(requestRes.statusCode).toBe(202);
+    expect(JSON.parse(requestRes.body).status).toBe("ERASURE_REQUEST_LOGGED");
+
+    // 3. Company owner executes authorized hard erasure
+    const eraseRes = await app.inject({
+      method: "DELETE",
+      url: `/api/v1/sessions/${session.id}/data`,
+      headers: { Authorization: `Bearer ${ownerToken}` },
     });
 
     expect(eraseRes.statusCode).toBe(200);
@@ -199,7 +217,7 @@ describe("Proctor Controls & Incident Handling Routes (Task 15)", () => {
     expect(body.retentionDisclaimer.activeDatabase).toContain("Hard-deleted immediately");
     expect(body.retentionDisclaimer.externalAiProviders).toContain("external LLM inference providers");
 
-    // 2. Subsequent retrieval of deleted session returns 404
+    // 4. Subsequent retrieval of deleted session returns 404
     const getRes = await app.inject({
       method: "GET",
       url: `/api/v1/sessions/${session.id}`,

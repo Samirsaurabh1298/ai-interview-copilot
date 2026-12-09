@@ -64,10 +64,17 @@ export class CandidateInvitationService {
   ) {
     this.repo = repo ?? new InvitationRepository();
     this.complianceRepo = complianceRepo ?? new ComplianceRepository();
-    this.signingSecret =
-      signingSecret ||
-      process.env.JWT_SECRET ||
-      "enterprise-secret-key-super-secure-change-in-prod-32bytes";
+    if (signingSecret) {
+      this.signingSecret = signingSecret;
+    } else if (process.env.JWT_SECRET) {
+      this.signingSecret = process.env.JWT_SECRET;
+    } else if (process.env.NODE_ENV === "test") {
+      this.signingSecret = crypto.randomBytes(32).toString("hex");
+    } else {
+      throw new Error(
+        "CandidateInvitationService requires signingSecret or JWT_SECRET outside NODE_ENV=test."
+      );
+    }
   }
 
   private trackWrite<T>(promise: Promise<T>): Promise<T> {
@@ -494,6 +501,27 @@ export class CandidateInvitationService {
       if (inv.sessionId === sessionId) return inv;
     }
     return undefined;
+  }
+
+  public redactBySessionId(sessionId: string): number {
+    this.receiptsBySessionId.delete(sessionId);
+    let redactedCount = 0;
+    for (const [id, inv] of this.invitationsById.entries()) {
+      if (inv.sessionId === sessionId) {
+        this.tokenToId.delete(inv.invitationToken);
+        const invalidatedToken = `redacted_${crypto.randomBytes(16).toString("hex")}`;
+        const redactedInv: CandidateInvitation = {
+          ...inv,
+          candidateEmail: `erased-${sessionId.slice(-10)}@redacted.invalid`,
+          candidateName: "[REDACTED]",
+          invitationToken: invalidatedToken,
+        };
+        delete redactedInv.accommodationNote;
+        this.invitationsById.set(id, redactedInv);
+        redactedCount += 1;
+      }
+    }
+    return redactedCount;
   }
 }
 

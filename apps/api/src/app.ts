@@ -240,6 +240,7 @@ export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
     complianceRepo,
     config.JWT_SECRET
   );
+  sessionService.setInvitationService(invitationService);
   const integrityService = new IntegrityService(eventsService, sessionService);
   const replayService = new SessionReplayService(
     sessionService,
@@ -334,12 +335,19 @@ export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
   app.decorate("expiryProcessor", expiryProcessor);
   app.decorate("retentionProcessor", retentionProcessor);
 
+  const normalizedAppEnv = (config.APP_ENV || "").trim().toLowerCase();
+  const allowDemoTokenRoute =
+    (config.NODE_ENV === "development" || config.NODE_ENV === "test") &&
+    normalizedAppEnv !== "pilot" &&
+    normalizedAppEnv !== "staging" &&
+    normalizedAppEnv !== "production";
+
   function isPublicEndpoint(method: string, pathname: string): boolean {
     if (method === "OPTIONS") return true;
     if (method === "GET" && pathname === "/health") return true;
     if (method === "POST" && pathname === "/api/v1/auth/magic-link/request") return true;
     if (method === "POST" && pathname === "/api/v1/auth/magic-link/verify") return true;
-    if (method === "POST" && pathname === "/api/v1/auth/token") return true;
+    if (allowDemoTokenRoute && method === "POST" && pathname === "/api/v1/auth/token") return true;
     if (method === "GET" && /^\/api\/v1\/invitations\/verify\/[^/]+$/.test(pathname)) return true;
     if (method === "POST" && /^\/api\/v1\/invitations\/accept\/[^/]+$/.test(pathname)) return true;
     return false;
@@ -425,6 +433,7 @@ export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
     authService,
     orgService,
     magicLinkService,
+    enableDemoLoginRoute: allowDemoTokenRoute,
   });
 
   await app.register(organizationsRoutes, {

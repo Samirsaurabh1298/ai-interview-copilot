@@ -489,7 +489,9 @@ export const sessionsRoutes: FastifyPluginAsync<{
     }
   });
 
-  // 6c. Candidate Data Erasure & Privacy Compliance (LOOP 10.0.1 Invariant 6)
+  // 6c. Candidate Data Erasure & Privacy Compliance (LOOP 10.0.1 / LOOP 15.0.3 Hardening)
+  // Immediate hard-deletion is restricted to organization owner/admin so candidates cannot wipe
+  // misconduct, proctor, or AI telemetry evidence mid-review. Candidates use POST /:sessionId/erasure-request.
   fastify.delete("/:sessionId/data", async (request, reply) => {
     const { sessionId } = request.params as { sessionId: string };
 
@@ -506,21 +508,53 @@ export const sessionsRoutes: FastifyPluginAsync<{
       if (authService) {
         const auth = authService.parseAuthHeader(request.headers.authorization);
         authService.assertTenantAccess(auth, session.organizationId);
-        // Only organization owner/admin or the candidate themselves can request data erasure
-        if (
-          auth.role !== "owner" &&
-          auth.role !== "admin" &&
-          (auth.role !== "candidate" || auth.sessionId !== sessionId)
-        ) {
+        if (auth.role !== "owner" && auth.role !== "admin") {
           return reply.status(403).send({
             error: "FORBIDDEN",
-            message: `Role '${auth.role}' is not authorized to delete candidate data for this session`,
+            message:
+              "Direct hard erasure requires company owner or admin authorization. Candidates may submit a formal erasure request via POST /erasure-request.",
           });
         }
       }
 
       const erasureResult = await sessionService.deleteSessionData(sessionId);
       return reply.status(200).send(erasureResult);
+    } catch (err: unknown) {
+      if (err instanceof SessionNotFoundError) {
+        return reply.status(404).send({ error: "SESSION_NOT_FOUND", message: err.message });
+      }
+      if (isTenantOrAuthForbiddenError(err)) {
+        return reply.status(403).send({ error: "FORBIDDEN", message: err instanceof Error ? err.message : "Forbidden" });
+      }
+      throw err;
+    }
+  });
+
+  // 6d. Candidate Privacy Erasure Request Intake (Non-destructive audit log for employer fulfillment)
+  fastify.post("/:sessionId/erasure-request", async (request, reply) => {
+    const auth = (request as { auth?: AuthUserContext }).auth;
+    if (!auth) {
+      return reply.status(401).send({ error: "UNAUTHORIZED", message: "Authentication required" });
+    }
+    const { sessionId } = request.params as { sessionId: string };
+    try {
+      const session = sessionService.getSession(sessionId);
+      authService?.assertTenantAccess(auth, session.organizationId);
+      if (auth.role === "candidate" && auth.sessionId !== sessionId) {
+        return reply.status(403).send({
+          error: "FORBIDDEN",
+          message: "Candidates may only request privacy erasure for their own active session.",
+        });
+      }
+      return reply.status(202).send({
+        accepted: true,
+        status: "ERASURE_REQUEST_LOGGED",
+        sessionId,
+        requestedByRole: auth.role,
+        requestedAt: new Date().toISOString(),
+        message:
+          "Privacy erasure request recorded. Assessment integrity records remain preserved until fulfilled by an organization administrator.",
+      });
     } catch (err: unknown) {
       if (err instanceof SessionNotFoundError) {
         return reply.status(404).send({ error: "SESSION_NOT_FOUND", message: err.message });

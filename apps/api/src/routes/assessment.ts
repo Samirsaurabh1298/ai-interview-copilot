@@ -6,7 +6,7 @@ import {
 import { AssessmentEvaluator } from "@ai-copilot/scoring-engine";
 import type { AIUsageGatewayService } from "../services/gateway.js";
 import type { UsageLedgerService } from "../services/ledger.js";
-import type { AssessmentSessionService } from "../services/session.js";
+import { SessionNotFoundError, type AssessmentSessionService } from "../services/session.js";
 import {
   isTenantOrAuthForbiddenError,
   type AuthService,
@@ -33,8 +33,12 @@ export const assessmentRoutes: FastifyPluginAsync<{
       try {
         const session = sessionService.getSession(targetSessionId);
         authService.assertTenantAccess(auth, session.organizationId);
-      } catch {
-        // Standalone gateway session in test mode: candidate already scoped to sessionId
+      } catch (err: unknown) {
+        if (err instanceof SessionNotFoundError) {
+          // Standalone gateway test session without persisted assessment record
+          return;
+        }
+        throw err;
       }
     }
   }

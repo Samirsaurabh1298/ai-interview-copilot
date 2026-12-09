@@ -1,6 +1,6 @@
 # AI Coding Assessment Platform: Enterprise B2B Technical Evaluation System
 
-[![Tests](https://img.shields.io/badge/tests-353%20unit%20%2B%201%20e2e%20passing-brightgreen.svg)](https://github.com/Samirsaurabh1298/ai-interview-copilot)
+[![Tests](https://img.shields.io/badge/tests-355%20unit%20%2B%201%20e2e%20passing-brightgreen.svg)](https://github.com/Samirsaurabh1298/ai-interview-copilot)
 [![Typecheck](https://img.shields.io/badge/typecheck-12%2F12%20green-brightgreen.svg)](https://github.com/Samirsaurabh1298/ai-interview-copilot)
 [![Node.js](https://img.shields.io/badge/node-v22%20LTS%20(target%20v24%20LTS)-blue.svg)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-v12.16.1-orange.svg)](https://pnpm.io)
@@ -14,7 +14,7 @@
 ## Documentation Map
 
 - **For Engineering Leaders, Recruiting & Security Buyers (Business Case & Product Value):** [BUYER.md](./BUYER.md)
-- **System Architecture & Subsystem Specs (`HEAD = Loop 15.0.2`):** [PROJECT_OVERVIEW.md](./PROJECT_OVERVIEW.md)
+- **System Architecture & Subsystem Specs (`HEAD = Loop 15.0.3`):** [PROJECT_OVERVIEW.md](./PROJECT_OVERVIEW.md)
 - **Staging Cutover & 4-Gate Launch Runbook:** [deploy/STAGING_CUTOVER_RUNBOOK.md](./deploy/STAGING_CUTOVER_RUNBOOK.md)
 - **Chronological Release & Loop History:** [CHANGELOG.md](./CHANGELOG.md)
 
@@ -72,7 +72,7 @@ Open **`http://localhost:5173`**. *(Note: `RUNNER_EXECUTION_ENABLED` defaults to
 
 ```bash
 pnpm run typecheck                    # 12 / 12 workspace projects passing strict tsc --noEmit
-pnpm test                             # 353 / 353 unit & integration tests passing across 59 test files (12 packages)
+pnpm test                             # 355 / 355 unit & integration tests passing across 59 test files (12 packages)
 pnpm run test:e2e                     # 1 / 1 end-to-end journey test passing (e2e/critical-journey.e2e.test.tsx)
 pnpm run verify:load -- --self-hosted # 20-candidate concurrency & invariant load drill (0 invariant failures)
 ```

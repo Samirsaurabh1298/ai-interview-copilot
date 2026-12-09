@@ -77,6 +77,7 @@ function startSelfHostedApi(port) {
   const env = {
     ...process.env,
     NODE_ENV: "test",
+    ALLOW_DEMO_LOGIN: "true",
     PORT: String(port),
     DEFAULT_AI_PROVIDER: "mock",
     RUNNER_EXECUTION_ENABLED: "true",

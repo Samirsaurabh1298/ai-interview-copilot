@@ -38,6 +38,7 @@ export class AssessmentSessionService {
   private repo: SessionRepository;
   private invitationRepo: InvitationRepository;
   private complianceRepo: ComplianceRepository;
+  private invitationService?: { redactBySessionId(sessionId: string): number };
   private eventsService?: SessionEventsService | undefined;
 
   constructor(
@@ -61,6 +62,10 @@ export class AssessmentSessionService {
 
   public setEventsService(eventsService: SessionEventsService): void {
     this.eventsService = eventsService;
+  }
+
+  public setInvitationService(invitationService: { redactBySessionId(sessionId: string): number }): void {
+    this.invitationService = invitationService;
   }
 
   public async loadFromDatabase(orgId?: string): Promise<void> {
@@ -636,10 +641,11 @@ export class AssessmentSessionService {
   }> {
     const session = this.getSession(sessionId);
 
-    // Redact / purge linked PII tables BEFORE removing the parent session row
+    // Redact / purge linked PII in memory cache AND persistent DB BEFORE removing parent session row
+    this.invitationService?.redactBySessionId(sessionId);
     await Promise.all([
-      this.invitationRepo.redactPiiBySessionId(sessionId).catch(() => 0),
-      this.complianceRepo.deleteDisclosureReceiptsBySessionId(sessionId).catch(() => 0),
+      this.invitationRepo.redactPiiBySessionId(sessionId),
+      this.complianceRepo.deleteDisclosureReceiptsBySessionId(sessionId),
     ]);
 
     // Remove from in-memory index

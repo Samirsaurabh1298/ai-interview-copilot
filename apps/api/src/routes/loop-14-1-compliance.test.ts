@@ -683,6 +683,34 @@ describe("LOOP 14.0.1: Regulatory Compliance, Accommodations, Retention & Overri
     expect(invRows[0]!.candidateEmail).not.toContain("gdpr.erase.me");
     expect(invRows[0]!.candidateName).toBe("[REDACTED]");
     expect(invRows[0]!.accommodationNote).toBeNull();
+    expect(invRows[0]!.invitationToken).not.toBe(inv.invitationToken);
+    expect(invRows[0]!.invitationToken).toMatch(/^redacted_/);
+
+    // API invitation listing & token verification must ALSO reflect redacted state immediately
+    const listAfterRes = await app.inject({
+      method: "GET",
+      url: `/api/v1/invitations?organizationId=${orgAId}`,
+      headers: { authorization: `Bearer ${ownerToken}` },
+    });
+    expect(listAfterRes.statusCode).toBe(200);
+    const apiInv = (listAfterRes.json().invitations as Array<{
+      id: string;
+      candidateEmail: string;
+      candidateName: string;
+      invitationToken: string;
+      accommodationNote?: string;
+    }>).find((item) => item.id === inv.id);
+    expect(apiInv).toBeDefined();
+    expect(apiInv!.candidateEmail).not.toContain("gdpr.erase.me");
+    expect(apiInv!.candidateName).toBe("[REDACTED]");
+    expect(apiInv!.invitationToken).not.toBe(inv.invitationToken);
+    expect(apiInv!.accommodationNote).toBeUndefined();
+
+    const verifyOldTokenRes = await app.inject({
+      method: "GET",
+      url: `/api/v1/invitations/verify/${inv.invitationToken}`,
+    });
+    expect(verifyOldTokenRes.statusCode).toBe(404);
 
     const receipts = await db
       .select()

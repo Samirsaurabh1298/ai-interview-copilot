@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -189,22 +190,27 @@ function executeGoCompiler(
   const stderr = run.stderr || "";
 
   const tests = parseGoTestOutput(stdout);
-  const passed = run.status === 0 && (tests.length === 0 || tests.every((t) => t.passed));
+  const noTestsExecuted = run.status === 0 && tests.length === 0;
+  const passed = run.status === 0 && tests.length > 0 && tests.every((t) => t.passed);
 
   return {
-    success: run.status === 0,
+    success: run.status === 0 && !noTestsExecuted,
     passed,
-    exitCode: run.status ?? 1,
+    exitCode: noTestsExecuted ? 1 : (run.status ?? 1),
     stdout: stdout.trim(),
-    stderr: stderr.trim(),
+    stderr: noTestsExecuted
+      ? `${stderr.trim()}\nNO_TESTS_EXECUTED: Zero Go test cases ran (possible early process exit or missing Test functions).`.trim()
+      : stderr.trim(),
     durationMs,
     tests,
     sandboxed: true,
-    error: run.error?.message,
+    error: noTestsExecuted
+      ? "NO_TESTS_EXECUTED: Zero Go test cases ran (possible early process exit)."
+      : run.error?.message,
   };
 }
 
-// 2. Java Compiler Runner (javac + java)
+// 2. Java Compiler Runner (javac + java with post-suite verification sentinel)
 function executeJavaCompiler(
   request: CodeValidationRequest,
   profile: LanguageRuntimeProfile,
@@ -226,18 +232,32 @@ function executeJavaCompiler(
     };
   }
 
-  // Write Solution.java and SolutionTest.java
+  const sentinel = `__COPILOT_JAVA_VERIFIED_${crypto.randomBytes(12).toString("hex")}__`;
   fs.writeFileSync(path.join(tmpDir, "Solution.java"), request.code, "utf8");
   fs.writeFileSync(path.join(tmpDir, "SolutionTest.java"), request.testCode, "utf8");
+  fs.writeFileSync(
+    path.join(tmpDir, "__CopilotJavaRunner.java"),
+    `public class __CopilotJavaRunner {\n` +
+      `  public static void main(String[] args) throws Exception {\n` +
+      `    SolutionTest.main(args);\n` +
+      `    System.out.println("${sentinel}");\n` +
+      `  }\n` +
+      `}\n`,
+    "utf8"
+  );
 
   // Compile
-  const compile = spawnSync("javac", ["-d", ".", "Solution.java", "SolutionTest.java"], {
-    cwd: tmpDir,
-    timeout: profile.compilationTimeoutMs,
-    encoding: "utf8",
-    env: { PATH: process.env.PATH || "" },
-    windowsHide: true,
-  });
+  const compile = spawnSync(
+    "javac",
+    ["-d", ".", "Solution.java", "SolutionTest.java", "__CopilotJavaRunner.java"],
+    {
+      cwd: tmpDir,
+      timeout: profile.compilationTimeoutMs,
+      encoding: "utf8",
+      env: { PATH: process.env.PATH || "" },
+      windowsHide: true,
+    }
+  );
 
   if (compile.status !== 0) {
     return {
@@ -253,8 +273,8 @@ function executeJavaCompiler(
     };
   }
 
-  // Execute
-  const run = spawnSync("java", ["-cp", ".", "SolutionTest"], {
+  // Execute through verified runner wrapper so early System.exit(0) cannot emit sentinel
+  const run = spawnSync("java", ["-cp", ".", "__CopilotJavaRunner"], {
     cwd: tmpDir,
     timeout: profile.executionTimeoutMs,
     encoding: "utf8",
@@ -263,20 +283,32 @@ function executeJavaCompiler(
   });
 
   const durationMs = Date.now() - startTime;
+  const rawStdout = run.stdout || "";
+  const sentinelVerified = rawStdout.includes(sentinel);
+  const cleanedStdout = rawStdout.replaceAll(sentinel, "").trim();
+  const earlyExit = run.status === 0 && !sentinelVerified;
+  const passed = run.status === 0 && sentinelVerified;
+
   return {
-    success: run.status === 0,
-    passed: run.status === 0,
-    exitCode: run.status ?? 1,
-    stdout: (run.stdout || "").trim(),
-    stderr: (run.stderr || "").trim(),
+    success: run.status === 0 && sentinelVerified,
+    passed,
+    exitCode: earlyExit ? 1 : (run.status ?? 1),
+    stdout: cleanedStdout,
+    stderr: earlyExit
+      ? `${(run.stderr || "").trim()}\nEARLY_EXIT_DETECTED: Solution terminated JVM before test verification sentinel.`.trim()
+      : (run.stderr || "").trim(),
     durationMs,
-    tests: [],
+    tests: sentinelVerified
+      ? [{ name: "SolutionTest", passed, durationMs }]
+      : [],
     sandboxed: true,
-    error: run.error?.message,
+    error: earlyExit
+      ? "EARLY_EXIT_DETECTED: Solution terminated JVM before test verification sentinel."
+      : run.error?.message,
   };
 }
 
-// 3. C++ Compiler Runner (g++)
+// 3. C++ Compiler Runner (g++ with entry wrapper sentinel)
 function executeCppCompiler(
   request: CodeValidationRequest,
   profile: LanguageRuntimeProfile,
@@ -300,15 +332,46 @@ function executeCppCompiler(
     };
   }
 
+  const sentinel = `__COPILOT_CPP_VERIFIED_${crypto.randomBytes(12).toString("hex")}__`;
   const solutionFile = path.join(tmpDir, "solution.cpp");
   const testFile = path.join(tmpDir, "test.cpp");
+  const testObjFile = path.join(tmpDir, "test.o");
+  const entryFile = path.join(tmpDir, "__copilot_entry.cpp");
   const binaryFile = path.join(tmpDir, process.platform === "win32" ? "test_bin.exe" : "test_bin");
+
+  const mainTakesArgs = /int\s+main\s*\(\s*int\b/.test(request.testCode);
+  const entryCode = mainTakesArgs
+    ? `#include <cstdio>\nint __copilot_test_main(int argc, char** argv);\nint main(int argc, char** argv) {\n  int rc = __copilot_test_main(argc, argv);\n  if (rc == 0) std::printf("\\n%s\\n", "${sentinel}");\n  return rc;\n}\n`
+    : `#include <cstdio>\nint __copilot_test_main();\nint main() {\n  int rc = __copilot_test_main();\n  if (rc == 0) std::printf("\\n%s\\n", "${sentinel}");\n  return rc;\n}\n`;
 
   fs.writeFileSync(solutionFile, request.code, "utf8");
   fs.writeFileSync(testFile, request.testCode, "utf8");
+  fs.writeFileSync(entryFile, entryCode, "utf8");
 
-  // Compile
-  const compile = spawnSync(compiler, ["-std=c++20", "-O2", solutionFile, testFile, "-o", binaryFile], {
+  // Compile test.cpp with main renamed so candidate early exit(0) skips verification sentinel
+  const compileTest = spawnSync(compiler, ["-std=c++20", "-O2", "-Dmain=__copilot_test_main", "-c", testFile, "-o", testObjFile], {
+    cwd: tmpDir,
+    timeout: profile.compilationTimeoutMs,
+    encoding: "utf8",
+    env: { PATH: process.env.PATH || "" },
+    windowsHide: true,
+  });
+
+  if (compileTest.status !== 0) {
+    return {
+      success: false,
+      passed: false,
+      exitCode: compileTest.status ?? 1,
+      stdout: compileTest.stdout || "",
+      stderr: compileTest.stderr || "C++ test compilation failed",
+      durationMs: Date.now() - startTime,
+      tests: [],
+      sandboxed: true,
+      error: "COMPILATION_ERROR: C++ compiler failed to compile tests",
+    };
+  }
+
+  const compile = spawnSync(compiler, ["-std=c++20", "-O2", solutionFile, testObjFile, entryFile, "-o", binaryFile], {
     cwd: tmpDir,
     timeout: profile.compilationTimeoutMs,
     encoding: "utf8",
@@ -339,17 +402,44 @@ function executeCppCompiler(
   });
 
   const durationMs = Date.now() - startTime;
+  const rawStdout = run.stdout || "";
+  const sentinelVerified = rawStdout.includes(sentinel);
+  const cleanedStdout = rawStdout.replaceAll(sentinel, "").trim();
+  const earlyExit = run.status === 0 && !sentinelVerified;
+  const passed = run.status === 0 && sentinelVerified;
+
   return {
-    success: run.status === 0,
-    passed: run.status === 0,
-    exitCode: run.status ?? 1,
-    stdout: (run.stdout || "").trim(),
-    stderr: (run.stderr || "").trim(),
+    success: run.status === 0 && sentinelVerified,
+    passed,
+    exitCode: earlyExit ? 1 : (run.status ?? 1),
+    stdout: cleanedStdout,
+    stderr: earlyExit
+      ? `${(run.stderr || "").trim()}\nEARLY_EXIT_DETECTED: Binary terminated before test verification sentinel.`.trim()
+      : (run.stderr || "").trim(),
     durationMs,
-    tests: [],
+    tests: sentinelVerified ? [{ name: "cpp_suite", passed, durationMs }] : [],
     sandboxed: true,
-    error: run.error?.message,
+    error: earlyExit
+      ? "EARLY_EXIT_DETECTED: Binary terminated before test verification sentinel."
+      : run.error?.message,
   };
+}
+
+export function parseRustTestOutput(stdout: string): SingleTestResult[] {
+  const tests: SingleTestResult[] = [];
+  for (const line of stdout.split("\n")) {
+    const match = line.trim().match(/^test\s+(\S+)\s+\.\.\.\s+(ok|FAILED)$/);
+    if (match && match[1] && match[2]) {
+      const passed = match[2] === "ok";
+      tests.push({
+        name: match[1],
+        passed,
+        durationMs: 0,
+        ...(passed ? {} : { error: "Rust #[test] assertion failed" }),
+      });
+    }
+  }
+  return tests;
 }
 
 // 4. Rust Compiler Runner (cargo / rustc)
@@ -385,8 +475,8 @@ function executeRustCompiler(
   fs.mkdirSync(srcDir, { recursive: true });
   fs.writeFileSync(path.join(srcDir, "lib.rs"), `${request.code}\n\n#[cfg(test)]\nmod tests {\n${request.testCode}\n}`, "utf8");
 
-  // Run cargo test offline
-  const run = spawnSync("cargo", ["test", "--offline", "--quiet"], {
+  // Run cargo test offline and require > 0 parsed #[test] assertions
+  const run = spawnSync("cargo", ["test", "--offline"], {
     cwd: tmpDir,
     timeout: profile.compilationTimeoutMs + profile.executionTimeoutMs,
     encoding: "utf8",
@@ -398,16 +488,26 @@ function executeRustCompiler(
   });
 
   const durationMs = Date.now() - startTime;
+  const stdout = run.stdout || "";
+  const stderr = run.stderr || "";
+  const tests = parseRustTestOutput(stdout);
+  const noTestsExecuted = run.status === 0 && tests.length === 0;
+  const passed = run.status === 0 && tests.length > 0 && tests.every((t) => t.passed);
+
   return {
-    success: run.status === 0,
-    passed: run.status === 0,
-    exitCode: run.status ?? 1,
-    stdout: (run.stdout || "").trim(),
-    stderr: (run.stderr || "").trim(),
+    success: run.status === 0 && !noTestsExecuted,
+    passed,
+    exitCode: noTestsExecuted ? 1 : (run.status ?? 1),
+    stdout: stdout.trim(),
+    stderr: noTestsExecuted
+      ? `${stderr.trim()}\nNO_TESTS_EXECUTED: Zero Rust #[test] cases ran (possible early process::exit).`.trim()
+      : stderr.trim(),
     durationMs,
-    tests: [],
+    tests,
     sandboxed: true,
-    error: run.error?.message,
+    error: noTestsExecuted
+      ? "NO_TESTS_EXECUTED: Zero Rust #[test] cases ran (possible early process::exit)."
+      : run.error?.message,
   };
 }
 

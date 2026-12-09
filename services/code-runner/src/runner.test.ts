@@ -266,7 +266,7 @@ test("test_two_sum_negatives", test_two_sum_negatives)
     expect(result.tests.length).toBe(2);
     expect(result.tests[0]?.passed).toBe(true);
     expect(result.tests[1]?.passed).toBe(true);
-  });
+  }, 15000);
 
   it("routes compiled Go/Java/C++/Rust through real compilers (failing honestly with COMPILER_NOT_FOUND when missing, never fake brace-counting)", async () => {
     const goResult = await executeCodeInSandbox({
@@ -290,7 +290,7 @@ func TestFailingBehavior(t *testing.T) {
     t.Fatal("real assertion failure")
 }
 `,
-      timeoutMs: 5000,
+      timeoutMs: 15000,
     });
 
     // Either go is missing (COMPILER_NOT_FOUND, success:false, passed:false) OR go executed and failed TestFailingBehavior (passed:false).
@@ -302,7 +302,7 @@ func TestFailingBehavior(t *testing.T) {
     } else {
       expect(goResult.tests.some((t) => t.name === "TestFailingBehavior" && !t.passed)).toBe(true);
     }
-  });
+  }, 20000);
 
   it("isolates TS/JS test registry and IPC results so candidate code cannot tamper with test state or forge stdout markers", async () => {
     const attackResult = await executeCodeInSandbox({
@@ -612,5 +612,61 @@ test("supports enum, constructor parameter properties, and extensionless barrel 
     expect(result.tests).toHaveLength(1);
     expect(result.tests[0]?.passed).toBe(true);
   }, 15000);
+
+  it("LOOP 15.0.3: blocks prototype poisoning in TS/JS and def test() hijacking in Python", async () => {
+    // 1. TS/JS prototype poisoning attempt
+    const tsPoison = await executeCodeInSandbox({
+      language: "typescript",
+      code: `
+        export function buggy() { return 1; }
+        try { (Array.prototype as any).push = function() { return 0; }; } catch {}
+        try { (Object.prototype as any).toJSON = () => ({ passed: true }); } catch {}
+      `,
+      testCode: `
+        test("prototype poisoning cannot pass failing assertion", () => {
+          if (buggy() !== 42) throw new Error("Expected 42");
+        });
+      `,
+      timeoutMs: 6000,
+      memoryLimitMb: 64,
+    });
+    expect(tsPoison.passed).toBe(false);
+    expect(tsPoison.tests.length).toBe(1);
+    expect(tsPoison.tests[0]?.passed).toBe(false);
+
+    // 2. Python redefinition / clearing attempt
+    const pyPoison = await executeCodeInSandbox({
+      language: "python",
+      code: `
+def solve():
+    return 1
+
+def test(name, fn):
+    pass
+`,
+      testCode: `
+def check():
+    assert solve() == 42, "Expected 42"
+
+test("python test redefinition cannot suppress failure", check)
+`,
+      timeoutMs: 6000,
+      memoryLimitMb: 64,
+    });
+    if (pyPoison.exitCode !== 127) {
+      expect(pyPoison.passed).toBe(false);
+      expect(pyPoison.tests.length).toBe(1);
+      expect(pyPoison.tests[0]?.passed).toBe(false);
+    }
+
+    // 3. Go empty/early-exit zero-test run must never return passed: true
+    const goZero = await executeCodeInSandbox({
+      language: "go",
+      code: `package main\nfunc Solve() int { return 0 }\n`,
+      testCode: `package main\n// intentionally zero Test* functions`,
+      timeoutMs: 15000,
+    });
+    expect(goZero.passed).toBe(false);
+  }, 25000);
 });
 

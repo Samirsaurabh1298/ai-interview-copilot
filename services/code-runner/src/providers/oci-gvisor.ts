@@ -201,13 +201,31 @@ export class OciGvisorExecutionProvider implements ExecutionProvider {
       };
     }
 
+    if (!profile.digestVerified && process.env.ALLOW_UNVERIFIED_RUNNER_DIGESTS !== "true") {
+      const msg =
+        "UNVERIFIED_IMAGE_DIGEST: Container image digest has not been built/verified via Staging Gate 2.";
+      return {
+        success: false,
+        passed: false,
+        exitCode: 1,
+        stdout: "",
+        stderr: `OCI_EXECUTION_BLOCKED: ${msg}`,
+        durationMs: 0,
+        tests: [],
+        sandboxed: true,
+        error: msg,
+      };
+    }
+
     const startTime = Date.now();
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ai-copilot-oci-"));
     const lang = (request.language || "typescript").toLowerCase().trim();
     const resultNonce = crypto.randomBytes(16).toString("hex");
+    const ipcNonce = crypto.randomBytes(16).toString("hex");
     const markers: MarkerPair = {
       resultsStartMarker: `###RESULTS_${resultNonce}_START###`,
       resultsEndMarker: `###RESULTS_${resultNonce}_END###`,
+      ipcNonce,
     };
 
     try {

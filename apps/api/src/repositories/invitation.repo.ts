@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { eq, and } from "drizzle-orm";
 import { getDb, type AppDatabase } from "../db/connection.js";
 import { candidateInvitations } from "../db/schema.js";
@@ -86,12 +87,14 @@ export class InvitationRepository {
 
   public async redactPiiBySessionId(sessionId: string): Promise<number> {
     const db = await this.dbProvider();
-    const redactedToken = `erased-${sessionId.slice(-10)}@redacted.invalid`;
+    const redactedEmail = `erased-${sessionId.slice(-10)}@redacted.invalid`;
+    const invalidatedToken = `redacted_${crypto.randomBytes(16).toString("hex")}`;
     const rows = await db
       .update(candidateInvitations)
       .set({
-        candidateEmail: redactedToken,
+        candidateEmail: redactedEmail,
         candidateName: "[REDACTED]",
+        invitationToken: invalidatedToken,
         accommodationNote: null,
       })
       .where(eq(candidateInvitations.sessionId, sessionId))

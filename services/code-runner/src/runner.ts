@@ -21,6 +21,7 @@ import { executePolyglotCompiler, detectPythonBinary } from "./compilers.js";
 export interface MarkerPair {
   resultsStartMarker: string;
   resultsEndMarker: string;
+  ipcNonce: string;
 }
 
 export function preparePythonHarnessWorkspace(opts: {
@@ -60,11 +61,15 @@ export function preparePythonHarnessWorkspace(opts: {
     }
   }
 
+  const candidateFilePath = path.join(tmpDir, "__candidate_code__.py");
+  fs.writeFileSync(candidateFilePath, codeText, "utf8");
+
   const harnessCode = `
 import time
 import sys
 import json
 import os
+import builtins
 
 # Expose materialized workspace directory on sys.path for multi-file imports
 sys.path.insert(0, os.getcwd())
@@ -94,38 +99,58 @@ def safe_exit(code=0):
     __real_exit(code)
 sys.exit = safe_exit
 
-__tests = []
-def test(name, fn):
-    __tests.append((name, fn))
+def __copilot_create_harness():
+    __tests_store = []
+    __append = list.append
+    __perf = time.perf_counter
+    __dumps = json.dumps
+    __print = builtins.print
+    __len = builtins.len
+    __str = builtins.str
+    __round = builtins.round
+    __start_marker = ${JSON.stringify(markers.resultsStartMarker)}
+    __end_marker = ${JSON.stringify(markers.resultsEndMarker)}
 
-# === Candidate Code ===
-${codeText}
+    def register_test(name, fn):
+        __append(__tests_store, (name, fn))
+
+    def run_all():
+        results = []
+        all_passed = True
+        for name, fn in __tests_store:
+            t0 = __perf()
+            try:
+                fn()
+                dur = __round((__perf() - t0) * 1000, 2)
+                __append(results, {"name": name, "passed": True, "durationMs": dur})
+            except Exception as e:
+                all_passed = False
+                dur = __round((__perf() - t0) * 1000, 2)
+                __append(results, {"name": name, "passed": False, "durationMs": dur, "error": __str(e)})
+        __print(__start_marker + __dumps(results) + __end_marker, flush=True)
+        return all_passed and __len(results) > 0
+
+    return register_test, run_all
+
+__copilot_register_test, __copilot_run_all = __copilot_create_harness()
+
+# Execute candidate code FIRST before locking test registration into namespace
+with open(${JSON.stringify(candidateFilePath)}, "r", encoding="utf-8") as __cf:
+    exec(compile(__cf.read(), "__candidate_code__.py", "exec"), globals())
+
+# Bind locked test registration AFTER candidate code so def test(...) in candidate code cannot hijack it
+test = __copilot_register_test
 
 # === Test Suite ===
 ${pyTestEntryAbsPath
     ? `with open(${JSON.stringify(pyTestEntryAbsPath)}, "r", encoding="utf-8") as __tf:
     exec(compile(__tf.read(), ${JSON.stringify(pyTestEntryAbsPath)}, "exec"), globals())`
-    : request.testCode
+    : `exec(compile(${JSON.stringify(request.testCode)}, "__test_suite__.py", "exec"), globals())`
   }
 
-# === Test Execution Harness ===
-results = []
-all_passed = True
-
-for name, fn in __tests:
-    start = time.perf_counter()
-    try:
-        fn()
-        dur = round((time.perf_counter() - start) * 1000, 2)
-        results.append({"name": name, "passed": True, "durationMs": dur})
-    except Exception as e:
-        all_passed = False
-        dur = round((time.perf_counter() - start) * 1000, 2)
-        results.append({"name": name, "passed": False, "durationMs": dur, "error": str(e)})
-
-print(${JSON.stringify(markers.resultsStartMarker)} + json.dumps(results) + ${JSON.stringify(markers.resultsEndMarker)})
+__passed_ok = __copilot_run_all()
 __can_exit = True
-sys.exit(0 if (all_passed and len(results) > 0) else 1)
+__real_exit(0 if __passed_ok else 1)
 `;
   fs.writeFileSync(scriptPath, harnessCode, "utf8");
   return { ok: true, scriptPath };
@@ -258,9 +283,19 @@ process.exit = ((code?: number) => {
   return __realProcessExit(code);
 }) as any;
 
+const __arrayPush = Function.prototype.call.bind(Array.prototype.push);
+const __jsonStringify = JSON.stringify;
+const __perfNow = performance.now.bind(performance);
+const __ipcNonce = ${JSON.stringify(markers.ipcNonce)};
+try {
+  Object.freeze(Object.prototype);
+  Object.freeze(Array.prototype);
+  Object.freeze(JSON);
+} catch {}
+
 const __tests: { name: string; fn: () => void | Promise<void> }[] = [];
 const __registerTest = (name: string, fn: () => void | Promise<void>) => {
-  __tests.push({ name, fn });
+  __arrayPush(__tests, { name, fn });
 };
 Object.defineProperty(globalThis, "test", {
   value: __registerTest,
@@ -274,34 +309,35 @@ async function run() {
   await import(pathToFileURL("__SANDBOX_TEST_ENTRY_PATH__").href);
   const results: any[] = [];
   let allPassed = true;
-  for (const t of __tests) {
-    const start = performance.now();
+  for (let i = 0; i < __tests.length; i++) {
+    const t = __tests[i]!;
+    const start = __perfNow();
     try {
       await t.fn();
-      results.push({ name: t.name, passed: true, durationMs: Math.round(performance.now() - start) });
+      __arrayPush(results, { name: t.name, passed: true, durationMs: Math.round(__perfNow() - start) });
     } catch (err) {
       allPassed = false;
-      results.push({
+      __arrayPush(results, {
         name: t.name,
         passed: false,
-        durationMs: Math.round(performance.now() - start),
+        durationMs: Math.round(__perfNow() - start),
         error: err instanceof Error ? err.message : String(err)
       });
     }
   }
   if (__ipcSend) {
-    __ipcSend({ type: "COPILOT_TEST_RESULTS", results });
+    __ipcSend({ type: "COPILOT_TEST_RESULTS", nonce: __ipcNonce, results });
   } else {
-    console.log(${JSON.stringify(markers.resultsStartMarker)} + JSON.stringify(results) + ${JSON.stringify(markers.resultsEndMarker)});
+    console.log(${JSON.stringify(markers.resultsStartMarker)} + __jsonStringify(results) + ${JSON.stringify(markers.resultsEndMarker)});
   }
   __canExit = true;
-  process.exit(allPassed && results.length > 0 ? 0 : 1);
+  __realProcessExit(allPassed && results.length > 0 ? 0 : 1);
 }
 
 run().catch((err) => {
   console.error(err);
   __canExit = true;
-  process.exit(1);
+  __realProcessExit(1);
 });
 `;
 
@@ -379,9 +415,11 @@ export async function executeCodeInSandbox(
 
     const hasFiles = Boolean(request.files && Object.keys(request.files).length > 0);
     const resultNonce = crypto.randomBytes(16).toString("hex");
+    const ipcNonce = crypto.randomBytes(16).toString("hex");
     const markers: MarkerPair = {
       resultsStartMarker: `###RESULTS_${resultNonce}_START###`,
       resultsEndMarker: `###RESULTS_${resultNonce}_END###`,
+      ipcNonce,
     };
     let materializedRelFiles: string[] = [];
 
@@ -468,6 +506,7 @@ export async function executeCodeInSandbox(
       cwd: tmpDir,
       timeoutMs: request.timeoutMs,
       useIpc,
+      expectedIpcNonce: ipcNonce,
       env: {
         PATH: process.env.PATH || "",
         NODE_ENV: "test",
@@ -518,6 +557,7 @@ function runProcessIsolated(opts: {
   timeoutMs: number;
   env: NodeJS.ProcessEnv;
   useIpc?: boolean;
+  expectedIpcNonce?: string;
 }): Promise<ProcessResult> {
   return new Promise((resolve) => {
     let stdout = "";
@@ -547,6 +587,8 @@ function runProcessIsolated(opts: {
           msg &&
           typeof msg === "object" &&
           (msg as { type?: unknown }).type === "COPILOT_TEST_RESULTS" &&
+          (!opts.expectedIpcNonce ||
+            (msg as { nonce?: unknown }).nonce === opts.expectedIpcNonce) &&
           Array.isArray((msg as { results?: unknown }).results)
         ) {
           ipcResults = (msg as { results: SingleTestResult[] }).results;

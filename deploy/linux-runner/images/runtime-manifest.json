@@ -1,6 +1,8 @@
 {
   "version": "1.0.0",
   "generatedAt": "2026-11-09T09:45:00Z",
+  "digestVerified": false,
+  "digestStatus": "UNVERIFIED_REFERENCE_DIGESTS_PENDING_GATE_2_BUILD",
   "securityProfile": "gvisor-oci-rootless",
   "hostTarget": "Ubuntu 24.04 LTS (x86_64, Kernel 6.8+)",
   "gvisorRelease": "20240909.0",

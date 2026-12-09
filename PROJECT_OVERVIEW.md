@@ -1,8 +1,8 @@
 # AI Coding Assessment Platform: Technical Architecture & System Overview
 
-> **Baseline:** `HEAD = Loop 15.0.2` (Zero-Trust Auth Perimeter, Runner Honesty & Isolation, Challenge Security & GDPR Erasure)  
+> **Baseline:** `HEAD = Loop 15.0.3` (Round 2 Auth/Secret Hardening, Dual In-Memory/PG Erasure Consistency & Runtime Honesty)  
 > **Workspace Topology:** 12 Workspace Packages (`apps/*`, `packages/*`, `services/*`, `tasks/*`) + Standalone `e2e/` Harness  
-> **Automated Verification:** **353 / 353 Tests Passing** across 59 Test Files (`pnpm test`) + **1 / 1 E2E Journey Passing** (`pnpm run test:e2e`) + **20-Candidate Concurrency Drill** (`pnpm run verify:load -- --self-hosted`) • **12 / 12 `tsc --noEmit` Green**  
+> **Automated Verification:** **355 / 355 Tests Passing** across 59 Test Files (`pnpm test`) + **1 / 1 E2E Journey Passing** (`pnpm run test:e2e`) (`356` Total Checks) + **20-Candidate Concurrency Drill** (`pnpm run verify:load -- --self-hosted`) • **12 / 12 `tsc --noEmit` Green**  
 > **Database Schema:** **19 Drizzle ORM Tables** across 7 Versioned Migrations (`apps/api/drizzle/0000`–`0006`)  
 > **Supported Languages:** TypeScript 5.6.3, JavaScript (Node 22), Python 3.12.7, Go 1.23.2, Java 21.0.5, C++ GCC 14.2.0, Rust 1.81.0  
 > **Supported AI Providers:** Groq LPU, OpenAI, Anthropic, Google Gemini (+ deterministic `mock` provider)  
@@ -99,7 +99,7 @@ Managed with **pnpm workspaces** and TypeScript project references across **12 w
 ```
 ai-interview-copilot/
 ├── apps/
-│   ├── api/                                  # Fastify v5 REST Backend (277 Tests / 43 Suites)
+│   ├── api/                                  # Fastify v5 REST Backend (278 Tests / 43 Suites)
 │   │   ├── drizzle/                          # 7 versioned Drizzle SQL migrations (0000 - 0006)
 │   │   └── src/
 │   │       ├── db/                           # 19-table Drizzle schema & dual PostgreSQL/PGlite engine
@@ -135,7 +135,7 @@ ai-interview-copilot/
 │   └── staging-load-drill.mjs                # 20-candidate concurrent HTTP load & invariant drill (`pnpm run verify:load`)
 ├── services/
 │   └── code-runner/                          # Isolated execution daemon, gVisor provider, ts-transpiler.ts &
-│                                             # workspace-materializer.ts (32 Tests / 3 Suites)
+│                                             # workspace-materializer.ts (33 Tests / 3 Suites)
 └── tasks/
     └── frontend-ticket-queue/                # Pilot baseline triage challenge & test suite (4 Tests)
 ```
@@ -205,11 +205,11 @@ ai-interview-copilot/
 - **Bounded Execution Queue & Concurrency Guard (`RunnerExecutionCoordinator`, `runner_execution_jobs`):**
   - PostgreSQL-backed `runner_execution_jobs` enforces a partial unique constraint (`uniq_runner_active_session` on active `QUEUED`/`RUNNING` per session) rejecting overlapping same-session submissions with HTTP **`429 RUN_ALREADY_IN_PROGRESS`**.
   - `BoundedSemaphore` (`RUNNER_MAX_CONCURRENT_JOBS`, `RUNNER_QUEUE_TIMEOUT_MS`) caps parallel container validations across the worker fleet and returns HTTP **`503 RUNNER_BUSY`** mapped to `TestExecutionStatus = UNAVAILABLE` under saturation, with startup recovery reclaiming stale crashed `RUNNING` leases.
-- **Full TypeScript Transpiler & Isolated Test Registry (`services/code-runner/src/ts-transpiler.ts`, `runner.ts`):** Transpiles virtual workspaces into ES modules prior to execution (`enum`, parameter properties, multi-file relative imports), runs candidate/test modules inside a separate bootstrap module with non-writable `globalThis.test` and captured IPC reporting (`process.send` removed from child scope) so candidate code cannot tamper with test state or forge stdout markers, and verifies `python3` -> `python` executable availability.
-- **Decoupled Runner Microservice & OCI/gVisor Provider Wiring (`services/code-runner/src/server.ts`, `oci-gvisor.ts`):**
+- **Full TypeScript Transpiler & Hardened Test Harnesses (`services/code-runner/src/ts-transpiler.ts`, `runner.ts`, `compilers.ts`):** Transpiles virtual workspaces into ES modules prior to execution (`enum`, parameter properties, multi-file relative imports), freezes `Object.prototype`/`Array.prototype`/`JSON` and locks closure-captured `test()` registration (`globalThis.test` / Python closure binding) with nonce-verified IPC reporting and `python3` -> `python` executable verification. Compiled polyglot runners (`go`, `java`, `cpp`, `rust`) require `> 0` parsed assertions (`Go`, `Rust`) or post-suite cryptographic runtime sentinels (`Java`, `C++`) so early `exit(0)` / zero-test runs fail (`passed: false`) instead of falsely passing, and return `COMPILER_NOT_FOUND` (exit `127`) when toolchains are absent. Automated test pass/fail results remain **advisory human-reviewed execution signals** until full container-level process separation is validated in Gate 2.
+- **Decoupled Runner Microservice & OCI/gVisor Digest Guard (`services/code-runner/src/server.ts`, `oci-gvisor.ts`, `runtime-policy.ts`):**
   - Endpoints: public `GET /health`, mutual-token authenticated (`CODE_RUNNER_SECRET`) `GET /environment` and `POST /validate` (`executionMode`: `auto` | `oci` | `local`; `oci` fails closed with `OCI_EXECUTION_BLOCKED`).
-  - `OciGvisorExecutionProvider` executes explicit per-language commands inside `--network=none --read-only` containers (`--runtime=runsc` when present).
-  - Execution worker runs with **zero DB credentials and zero AI provider keys**.
+  - `LANGUAGE_RUNTIME_PROFILES` (`packages/contracts/src/runtime-policy.ts`) is aligned 1:1 with `deploy/linux-runner/images/runtime-manifest.json` (`Node v22.11.0`, `Python 3.12.7`, `Go 1.23.2`, `OpenJDK 21.0.5`, `GCC 14.2.0`, `Rust 1.81.0`) and carries `digestVerified: false` until Gate 2 builds & verifies real container images (`OciGvisorExecutionProvider` refuses unverified digests unless explicitly overridden).
+  - Execution worker runs with **zero DB credentials and zero AI provider keys**; end-to-end Linux `runsc` container validation is **pending Staging Gate 2** (not yet validated live).
 - **Hardened Multi-File `workspace-materializer.ts`:** Validates multi-file virtual payloads (`files`, `entryTestFile`), enforcing POSIX path normalization, traversal/null-byte/drive-letter rejection, reserved harness filename protection (`runner.ts`, `runner.mjs`, `__sandbox_tests__.{ts,js,mjs}`, etc.), max `50` files, and `512 KB` total workspace byte cap.
 - **Production Linux gVisor (`runsc`) & Honest Polyglot Execution ([deploy/linux-runner/images/runtime-manifest.json](./deploy/linux-runner/images/runtime-manifest.json)):** Targets Ubuntu 24.04 + rootless Podman + gVisor (`runsc`, `--network=none`, `--read-only`, non-root UID `1000:1000`) with **12 adversarial gates** in `deploy/linux-runner/verify-security.sh` across **Node.js v22.11.0 LTS / TypeScript 5.6.3**, **Python 3.12.7**, **Go 1.23.2**, **OpenJDK 21.0.5**, **GCC 14.2.0 (`g++ (Debian 14.2.0-6) 14.2.0`, GNU libc 2.36)**, and **Rust 1.81.0 (`rustc 1.81.0` / `cargo 1.81.0`)**. Compiled polyglot targets (`go`, `java`, `cpp`, `rust`) always execute through real compilers (`executePolyglotCompiler`, never heuristic syntax checks) and return explicit `COMPILER_NOT_FOUND` (`success: false`, `passed: false`, exit `127`) when toolchains are absent.
 - **4-State `TestExecutionStatus` Contract:** `SUCCESS`, `FAILURE`, `NOT_RUN`, and `UNAVAILABLE` (runner unreachable or saturated preserves submission artifact without dropping candidate work).
@@ -233,7 +233,7 @@ ai-interview-copilot/
 - **Transactional Email Delivery (`EmailDeliveryService`):** Pluggable `SmtpEmailProvider` (native TLS/STARTTLS sockets), `ResendEmailProvider`, masked `ConsoleEmailProvider`, and `TestEmailProvider`.
 - **ATS/HRIS Webhooks & AI Cost Analytics:** Organization-scoped webhook subscriptions (`POST /api/v1/webhooks/subscriptions`) signed with HMAC-SHA256 + retry backoff; real-time AI spend ledger, 30-day linear burn forecast, and anomaly detection (`/api/v1/analytics/*`).
 - **Multimodal OCR Screen Capture Ingest:** `POST /api/v1/capture/extract-question` (10 MB payload guard, multi-provider vision extraction + offline heuristic fallback across all 7 languages) and Practice presets.
-- **Candidate Data Erasure (`DELETE /api/v1/sessions/:sessionId/data`):** Authorized hard-deletion cascade across session, events, submission artifacts, proctor incidents, and `disclosure_receipts`, plus `candidate_invitations` PII redaction (`candidateEmail`, `candidateName`, `accommodationNote`) and in-memory buffer eviction.
+- **Candidate Data Erasure & Request Intake (`DELETE /api/v1/sessions/:sessionId/data`, `POST .../erasure-request`):** Direct hard-deletion is restricted strictly to `owner`/`admin` (blocking candidates from wiping proctor/session evidence mid-review; candidates submit non-destructive `erasure-request` audit notices instead). Authorized hard deletion cascades across session, events, submission artifacts, proctor incidents, and `disclosure_receipts` while scrubbing `candidate_invitations` PII (`candidateEmail`, `candidateName`, `accommodationNote`, invalidated `invitationToken`) across both PostgreSQL and in-memory `CandidateInvitationService` maps without silent `.catch(() => 0)` masking.
 - **Runtime & Deployment Hygiene:** Primary B2B client runs as a React 19 Vite Web SPA (`VITE_API_BASE_URL` configurable for separate frontend hosting, with Electron restricted to optional local/dev usage); API runs on Node 22 Maintenance LTS (scheduled upgrade target: **Node 24 LTS**). See [deploy/STAGING_CUTOVER_RUNBOOK.md](./deploy/STAGING_CUTOVER_RUNBOOK.md).
 
 ---
@@ -266,7 +266,7 @@ pnpm install
 pnpm --filter ./packages/* run build
 pnpm --filter @ai-copilot/api build
 pnpm run typecheck                    # Verifies tsc --noEmit across all 12 workspace projects (12/12 green)
-pnpm test                             # Runs 353 automated Vitest tests across 59 files (12 workspace packages; use --workspace-concurrency=1 on Windows)
+pnpm test                             # Runs 355 automated Vitest tests across 59 files (12 workspace packages; use --workspace-concurrency=1 on Windows)
 pnpm run test:e2e                     # Runs headless end-to-end journey suite (1/1 green)
 pnpm run verify:load -- --self-hosted # Runs 20-candidate concurrent HTTP load & invariant drill
 ```
@@ -285,7 +285,7 @@ Fastify REST API (`apps/api`, default port `4000`):
 | **Orgs** | `GET/POST /api/v1/organizations`, `GET .../organizations/:orgId`, `PATCH .../retention`, `GET/POST/PATCH/DELETE .../members` | Bearer JWT (`admin`, `owner`) | Multi-tenant orgs, retention windows & sole-owner guarded RBAC |
 | **Templates & Versions** | `GET/POST/PATCH/DELETE /api/v1/templates`, `GET .../flagship`, `POST .../flagship/:slug/clone`, `POST .../publish`, `POST .../repository/upload-zip`, `GET/POST .../versions`, `GET /api/v1/versions/:id(/verify)` | Company Member (`admin`, `owner`) | Multi-task studio CRUD, flagship seed catalog, ZIP ingest & SHA-256 locking |
 | **Invitations** | `GET/POST /api/v1/invitations`, `GET /api/v1/invitations/verify/:token`, `POST /api/v1/invitations/accept/:token`, `POST /api/v1/invitations/:id/revoke` | Company / Public Token | Accommodated invites, AI disclosure verification/receipts & session ignition |
-| **Sessions & Submission** | `GET/POST /api/v1/sessions`, `GET /api/v1/sessions/:id`, `GET .../heartbeat`, `PATCH .../workspace`, `POST .../active-task`, `POST .../defense-prompts`, `POST .../submit`, `GET .../submission`, `DELETE .../data` | Scoped Candidate / Company | 7-state FSM runtime, CAS autosave, server active-task lock, dynamic defense & GDPR/DPDP erasure |
+| **Sessions & Submission** | `GET/POST /api/v1/sessions`, `GET /api/v1/sessions/:id`, `GET .../heartbeat`, `PATCH .../workspace`, `POST .../active-task`, `POST .../defense-prompts`, `POST .../submit`, `GET .../submission`, `POST .../erasure-request`, `DELETE .../data` | Scoped Candidate / Company (`owner`, `admin` for `DELETE`) | 7-state FSM runtime, CAS autosave, server active-task lock, dynamic defense, erasure intake & `owner`/`admin` hard erasure |
 | **Replay & Telemetry** | `POST/GET /api/v1/sessions/:id/events`, `GET .../replay`, `POST .../pause`, `POST .../resume`, `POST .../terminate`, `GET .../integrity`, `GET/POST .../incidents`, `POST .../incidents/:incId/resolve` | Candidate (ingest) / Company (`assertCompanyMember`) | Monotonic telemetry stream, 90s session replay & pause/resume audit |
 | **Compliance & Audit** | `GET /api/v1/organizations/:orgId/compliance/override-audit(/export)`, `GET .../disclosure-receipts`, `POST .../retention-sweep` | Company (`admin`, `owner` only) | Human-vs-AI override & Zero-AI parity audit, receipts & manual retention sweeps |
 | **Calibration & Reports** | `GET/POST /api/v1/sessions/:id/evaluations`, `GET .../calibration`, `GET .../scorecard/ai-draft`, `GET .../report(/export)` | Reviewer / Interviewer / Admin (`assertCompanyMember`) | Blind 7-dimension calibration & tamper-evident reports (candidates blocked with `403`) |
@@ -299,9 +299,9 @@ Fastify REST API (`apps/api`, default port `4000`):
 ## 7. Security, Privacy & Sandboxing Model
 
 1. **Secrets Isolation:** AI provider keys (`GROQ_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_GENERATIVE_AI_API_KEY`), `JWT_SECRET`, `CODE_RUNNER_SECRET`, and `DATABASE_URL` reside solely in backend services, never bundled into Electron/renderer assets and stripped from sandbox runner child processes.
-2. **Untrusted Execution Isolation:** Production execution requires Linux rootless Podman + gVisor (`runsc`, `--network=none`, read-only rootfs, non-root UID, cgroups v2); bare-metal Windows hosts keep `RUNNER_EXECUTION_ENABLED=false` by default.
-3. **Tenant & Session Scoping:** JWT claims scope candidate access strictly to their single `sessionId` and reject company-route probes with HTTP `403`.
-4. **Data Protection (DPDP Act / GDPR):** Candidate sessions and artifacts support hard-deletion (`DELETE /api/v1/sessions/:sessionId/data`) plus immediate in-memory buffer eviction, alongside PII masking in logs and blind evaluator views.
+2. **Untrusted Execution Isolation:** Code execution defaults to fail-closed (`RUNNER_EXECUTION_ENABLED=false`) outside `NODE_ENV=test`. Designed for Linux rootless Podman + gVisor (`runsc`, `--network=none`, read-only rootfs, non-root UID, cgroups v2); `runtime-policy.ts` and `runtime-manifest.json` enforce `digestVerified: false` until production container images and `runsc` isolation pass Staging Gate 2 end-to-end.
+3. **Tenant & Session Scoping:** JWT claims scope candidate access strictly to their single `sessionId`, reject company-route probes with HTTP `403`, and prevent cross-tenant `/assessment/*` policy/budget lookups.
+4. **Data Protection (DPDP Act / GDPR):** Candidate sessions and artifacts support `owner`/`admin`-authorized hard deletion (`DELETE /api/v1/sessions/:sessionId/data`) plus immediate in-memory invitation/receipt eviction and token invalidation (blocking candidate mid-review evidence tampering while logging `POST .../erasure-request` intake), alongside PII masking in logs and blind evaluator views.
 
 ---
 
@@ -312,17 +312,17 @@ Verified across all workspace packages (`pnpm test`, `pnpm run typecheck`, and `
 | Package / Module | Verification Scope | Tests Passed | `tsc --noEmit` | Status |
 | :--- | :--- | :---: | :---: | :---: |
 | `tasks/frontend-ticket-queue` | Priority sorting, immutability, undefined tag safety | 4 / 4 (1 File) | Pass | **PASS** |
-| `packages/contracts` | Zod schemas: FSM, multi-file sandbox, replay, compliance, defense, reports | 4 / 4 (1 File) | Pass | **PASS** |
+| `packages/contracts` | Zod schemas: FSM, multi-file sandbox, replay, compliance, defense, reports, aligned `digestVerified` policy | 4 / 4 (1 File) | Pass | **PASS** |
 | `packages/ai-core` | Orchestrator routing, `flawed_junior` flagship traps & defense prompt parsing | 6 / 6 (1 File) | Pass | **PASS** |
 | `packages/context-engine` | AST extraction, secret exclusion & token packing | 3 / 3 (1 File) | Pass | **PASS** |
-| `services/code-runner` | Multi-file workspace materializer, traversal guards, isolated IPC test registry, OCI/gVisor provider commands, honest polyglot compilers, mutual runner auth | 32 / 32 (3 Files) | Pass | **PASS** |
+| `services/code-runner` | Multi-file workspace materializer, traversal guards, prototype-frozen IPC & Python test isolation, compiled zero-test/sentinel guards, aligned OCI/gVisor manifest guards | 33 / 33 (3 Files) | Pass | **PASS** |
 | `packages/ai-provider-groq` | Groq LPU adapter, JSON repair & reasoning guardrails | 4 / 4 (1 File) | Pass | **PASS** |
 | `packages/ai-provider-openai` | OpenAI adapter & cost tracking | 3 / 3 (1 File) | Pass | **PASS** |
 | `packages/ai-provider-anthropic` | Claude adapter & tool parsing | 3 / 3 (1 File) | Pass | **PASS** |
 | `packages/ai-provider-google` | Gemini adapter & OCR extraction | 3 / 3 (1 File) | Pass | **PASS** |
 | `packages/scoring-engine` | 7-dimension rubric & dynamic N/A weight redistribution | 6 / 6 (1 File) | Pass | **PASS** |
-| `apps/api` | Zero-trust auth matrix, magic links/revocation, RBAC/IDOR, email delivery, studio/flagships/ZIP import, 7-state FSM, CAS autosave, `activeTaskId` binding, expiry/retention/erasure sweeps, 90s replay, dynamic defense, accommodations, disclosure receipts, calibration & override audit | 277 / 277 (43 Files) | Pass | **PASS** |
+| `apps/api` | Zero-trust auth matrix (`ALLOW_DEMO_LOGIN` default-deny, secret entropy check), magic links/revocation, RBAC/IDOR & `/assessment/*` tenant guard, studio/flagships/ZIP, 7-state FSM, CAS autosave, `activeTaskId`, dual PG + in-memory erasure/redaction, 90s replay, dynamic defense, accommodations & compliance audit | 278 / 278 (43 Files) | Pass | **PASS** |
 | `apps/desktop` | React 19 B2B Web App + Optional Local Dev Electron Shell: `CandidateOnboarding`, `AssessmentWorkspace`, `PracticeStudio`, `SessionReplayPlayer`, Dynamic Defense Modal & `ComplianceAuditPanel` | 8 / 8 (4 Files) | Pass | **PASS** |
 | `e2e` | End-to-end journey (`pnpm run test:e2e`): Magic Link -> Flagship clone/publish -> Invite -> Consent -> Multi-file fix & `flawed_junior` reject -> Defense submit -> Scorecard & Replay | 1 / 1 (1 File) | — | **PASS** |
-| **Workspace Totals (`pnpm test`)** | **12 Workspace Packages Tested • 12 Typechecked Projects** | **353 / 353 (59 Files)** | **12 / 12 Green** | **100% PASS** |
-| **Full Suite Totals (+ `e2e/`)** | **Workspace Tests + End-to-End Suite (`pnpm test` + `pnpm run test:e2e`)** | **354 / 354 (60 Files)** | **12 / 12 Green** | **100% PASS** |
+| **Workspace Totals (`pnpm test`)** | **12 Workspace Packages Tested • 12 Typechecked Projects** | **355 / 355 (59 Files)** | **12 / 12 Green** | **100% PASS** |
+| **Full Suite Totals (+ `e2e/`)** | **Workspace Tests + End-to-End Suite (`pnpm test` + `pnpm run test:e2e`)** | **356 / 356 (60 Files)** | **12 / 12 Green** | **100% PASS** |

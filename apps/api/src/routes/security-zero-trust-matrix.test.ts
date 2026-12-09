@@ -118,26 +118,86 @@ describe("LOOP 15.0.1: Zero-Trust Auth Matrix & Secret Fail-Fast Suite", () => {
     expect(legacyReset.statusCode).toBe(404);
   });
 
-  it("enforces ALLOW_DEMO_LOGIN=false and rejects direct persona login even if string 'false' is set", async () => {
+  it("enforces default-deny on POST /api/v1/auth/token across unset, development, staging, pilot, and production envs", async () => {
     const { organization, ownerMember } = await createAuthedTestOrg(app);
+    const prevAllow = process.env.ALLOW_DEMO_LOGIN;
+    const prevNodeEnv = process.env.NODE_ENV;
+    const prevAppEnv = process.env.APP_ENV;
 
-    process.env.ALLOW_DEMO_LOGIN = "false";
-    const deniedRes = await app.inject({
-      method: "POST",
-      url: "/api/v1/auth/token",
-      payload: { organizationId: organization.id, email: ownerMember.email },
-    });
-    expect(deniedRes.statusCode).toBe(403);
-    expect(JSON.parse(deniedRes.body).error).toBe("DEMO_LOGIN_DISABLED_IN_PRODUCTION");
+    try {
+      // 1. Explicit "false"
+      process.env.ALLOW_DEMO_LOGIN = "false";
+      const deniedRes = await app.inject({
+        method: "POST",
+        url: "/api/v1/auth/token",
+        payload: { organizationId: organization.id, email: ownerMember.email },
+      });
+      expect(deniedRes.statusCode).toBe(403);
+      expect(JSON.parse(deniedRes.body).error).toBe("DEMO_LOGIN_DISABLED_IN_PRODUCTION");
 
-    delete process.env.ALLOW_DEMO_LOGIN;
-    process.env.APP_ENV = "pilot";
-    const pilotDeniedRes = await app.inject({
-      method: "POST",
-      url: "/api/v1/auth/token",
-      payload: { organizationId: organization.id, email: ownerMember.email },
-    });
-    expect(pilotDeniedRes.statusCode).toBe(403);
+      // 2. Unset ALLOW_DEMO_LOGIN in NODE_ENV=test -> STILL blocked (default-deny)
+      delete process.env.ALLOW_DEMO_LOGIN;
+      const unsetRes = await app.inject({
+        method: "POST",
+        url: "/api/v1/auth/token",
+        payload: { organizationId: organization.id, email: ownerMember.email },
+      });
+      expect(unsetRes.statusCode).toBe(403);
+
+      // 3. NODE_ENV=development without ALLOW_DEMO_LOGIN=true -> blocked
+      process.env.NODE_ENV = "development";
+      const devUnsetRes = await app.inject({
+        method: "POST",
+        url: "/api/v1/auth/token",
+        payload: { organizationId: organization.id, email: ownerMember.email },
+      });
+      expect(devUnsetRes.statusCode).toBe(403);
+
+      // 4. ALLOW_DEMO_LOGIN=true CANNOT override staging, pilot, or production
+      process.env.ALLOW_DEMO_LOGIN = "true";
+      process.env.NODE_ENV = "test";
+      process.env.APP_ENV = "staging";
+      const stagingRes = await app.inject({
+        method: "POST",
+        url: "/api/v1/auth/token",
+        payload: { organizationId: organization.id, email: ownerMember.email },
+      });
+      expect(stagingRes.statusCode).toBe(403);
+
+      delete process.env.APP_ENV;
+      process.env.NODE_ENV = "production";
+      const prodOverrideRes = await app.inject({
+        method: "POST",
+        url: "/api/v1/auth/token",
+        payload: { organizationId: organization.id, email: ownerMember.email },
+      });
+      expect(prodOverrideRes.statusCode).toBe(403);
+
+      // 5. Pilot boot via buildApp() does not register /api/v1/auth/token at all
+      const pilotApp = await buildApp({
+        PORT: 4099,
+        NODE_ENV: "production",
+        APP_ENV: "pilot",
+        DEFAULT_AI_PROVIDER: "mock",
+        JWT_SECRET: "9f8e7d6c5b4a3210fedcba98765432109f8e7d6c5b4a3210",
+        CODE_RUNNER_SECRET: "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718",
+      } as AppConfig);
+      await pilotApp.ready();
+      const unmountedRes = await pilotApp.inject({
+        method: "POST",
+        url: "/api/v1/auth/token",
+        payload: { organizationId: organization.id, email: ownerMember.email },
+      });
+      expect(unmountedRes.statusCode).toBe(401);
+      await pilotApp.close();
+    } finally {
+      if (prevAllow === undefined) delete process.env.ALLOW_DEMO_LOGIN;
+      else process.env.ALLOW_DEMO_LOGIN = prevAllow;
+      if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = prevNodeEnv;
+      if (prevAppEnv === undefined) delete process.env.APP_ENV;
+      else process.env.APP_ENV = prevAppEnv;
+    }
   });
 
   it("rejects member JWTs lacking memberId claim during revocation verification", async () => {
@@ -159,21 +219,76 @@ describe("LOOP 15.0.1: Zero-Trust Auth Matrix & Secret Fail-Fast Suite", () => {
     expect(res.statusCode).toBe(401);
   });
 
-  it("fails fast in loadConfig() outside NODE_ENV=test when secrets are missing or placeholders", () => {
+  it("fails fast in loadConfig() outside NODE_ENV=test when secrets are missing, placeholders, or low-entropy", () => {
+    const strongSecretA = "9f8e7d6c5b4a3210fedcba98765432109f8e7d6c5b4a3210";
+    const strongSecretB = "c1d2e3f4a5b60718293a4b5c6d7e8f90c1d2e3f4a5b60718";
+
     process.env.NODE_ENV = "production";
     delete process.env.JWT_SECRET;
-    process.env.CODE_RUNNER_SECRET = "a".repeat(40);
+    process.env.CODE_RUNNER_SECRET = strongSecretB;
     expect(() => loadConfig()).toThrow(/JWT_SECRET/);
 
     process.env.JWT_SECRET = "default-secure-placeholder-secret-32-chars";
     expect(() => loadConfig()).toThrow(/strong non-default secret/);
 
+    // Reject single-character repeat & weak repeated-word password secrets
     process.env.JWT_SECRET = "a".repeat(40);
+    expect(() => loadConfig()).toThrow(/strong non-default secret/);
+
+    process.env.JWT_SECRET = "password1234password1234password1234";
+    expect(() => loadConfig()).toThrow(/strong non-default secret/);
+
+    process.env.JWT_SECRET = strongSecretA;
     delete process.env.CODE_RUNNER_SECRET;
     expect(() => loadConfig()).toThrow(/CODE_RUNNER_SECRET/);
 
     process.env.CODE_RUNNER_SECRET = "change-me-in-production-placeholder-32";
     expect(() => loadConfig()).toThrow(/strong non-default secret/);
+
+    process.env.CODE_RUNNER_SECRET = strongSecretB;
+    const loaded = loadConfig();
+    expect(loaded.JWT_SECRET).toBe(strongSecretA);
+    expect(loaded.CODE_RUNNER_SECRET).toBe(strongSecretB);
+  });
+
+  it("blocks cross-tenant session budget & policy reads on /api/v1/assessment/* with 403", async () => {
+    const orgA = await createAuthedTestOrg(app, { name: "Org A Scope" });
+    const orgB = await createAuthedTestOrg(app, { name: "Org B Scope" });
+
+    const tmplList = await app.inject({
+      method: "GET",
+      url: `/api/v1/templates?organizationId=${orgA.organization.id}`,
+      headers: { Authorization: `Bearer ${orgA.token}` },
+    });
+    const { templates } = JSON.parse(tmplList.body);
+
+    const sessRes = await app.inject({
+      method: "POST",
+      url: "/api/v1/sessions",
+      headers: { Authorization: `Bearer ${orgA.token}` },
+      payload: {
+        organizationId: orgA.organization.id,
+        templateId: templates[0].id,
+        candidateName: "Tenant A Cand",
+        candidateEmail: `ta_${Date.now()}@test.com`,
+      },
+    });
+    expect(sessRes.statusCode).toBe(201);
+    const { id: orgASessionId } = JSON.parse(sessRes.body);
+
+    const crossPolicy = await app.inject({
+      method: "GET",
+      url: `/api/v1/assessment/policy?sessionId=${orgASessionId}`,
+      headers: { Authorization: `Bearer ${orgB.token}` },
+    });
+    expect(crossPolicy.statusCode).toBe(403);
+
+    const crossBudget = await app.inject({
+      method: "GET",
+      url: `/api/v1/assessment/budget/${orgASessionId}`,
+      headers: { Authorization: `Bearer ${orgB.token}` },
+    });
+    expect(crossBudget.statusCode).toBe(403);
   });
 
   it("enforces role boundaries and provisioning secret on tenant onboarding", async () => {

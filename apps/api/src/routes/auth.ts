@@ -13,8 +13,9 @@ export const authRoutes: FastifyPluginAsync<{
   authService: AuthService;
   orgService: OrganizationService;
   magicLinkService?: MagicLinkService;
+  enableDemoLoginRoute?: boolean;
 }> = async (fastify, opts) => {
-  const { authService, orgService } = opts;
+  const { authService, orgService, enableDemoLoginRoute = true } = opts;
   const magicLinkService =
     opts.magicLinkService || new MagicLinkService(orgService);
 
@@ -84,60 +85,66 @@ export const authRoutes: FastifyPluginAsync<{
     }
   });
 
-  // 3. Member Login / Token Exchange
-  fastify.post("/token", async (request, reply) => {
-    const parse = MemberLoginRequestSchema.safeParse(request.body);
-    if (!parse.success) {
-      return reply.status(400).send({
-        error: "VALIDATION_FAILED",
-        issues: parse.error.issues,
-      });
-    }
+  // 3. Member Login / Token Exchange (Disabled by default; dev/test opt-in only)
+  if (enableDemoLoginRoute) {
+    fastify.post("/token", async (request, reply) => {
+      const parse = MemberLoginRequestSchema.safeParse(request.body);
+      if (!parse.success) {
+        return reply.status(400).send({
+          error: "VALIDATION_FAILED",
+          issues: parse.error.issues,
+        });
+      }
 
-    const { organizationId, email } = parse.data;
+      const { organizationId, email } = parse.data;
 
-    // Production & Pilot Hardening: Persona switching without credentials is strictly disabled
-    // unless ALLOW_DEMO_LOGIN === "true" explicitly (prevents "false" from evaluating truthy).
-    const isProductionOrPilot =
-      process.env.NODE_ENV === "production" ||
-      process.env.APP_ENV === "pilot" ||
-      process.env.APP_ENV === "production";
-    const explicitDemoSetting = process.env.ALLOW_DEMO_LOGIN;
-    const allowDemoLogin = explicitDemoSetting === "true";
-    if (explicitDemoSetting === "false" || (isProductionOrPilot && !allowDemoLogin)) {
-      return reply.status(403).send({
-        error: "DEMO_LOGIN_DISABLED_IN_PRODUCTION",
-        message: "Direct persona token generation without credentials is disabled in production and pilot environments.",
-      });
-    }
+      // Default-closed: strictly blocked unless ALLOW_DEMO_LOGIN === "true" AND
+      // NODE_ENV is explicitly "development" or "test" AND APP_ENV is not pilot/staging/production.
+      const nodeEnv = (process.env.NODE_ENV || "").trim().toLowerCase();
+      const appEnv = (process.env.APP_ENV || "").trim().toLowerCase();
+      const isAllowedNodeEnv = nodeEnv === "development" || nodeEnv === "test";
+      const isBlockedAppEnv =
+        appEnv === "pilot" || appEnv === "staging" || appEnv === "production";
+      const allowDemoLogin = process.env.ALLOW_DEMO_LOGIN === "true";
 
-    const org = orgService.getOrganizationById(organizationId) || (await orgService.getRepo().findById(organizationId));
-    if (!org) {
-      return reply.status(404).send({
-        error: "ORGANIZATION_NOT_FOUND",
-        message: `Organization '${organizationId}' not found`,
-      });
-    }
+      if (!isAllowedNodeEnv || isBlockedAppEnv || !allowDemoLogin) {
+        return reply.status(403).send({
+          error: "DEMO_LOGIN_DISABLED_IN_PRODUCTION",
+          message:
+            "Direct persona token generation without credentials is disabled by default and prohibited outside local development/test with explicit opt-in.",
+        });
+      }
 
-    await orgService.flush();
-    const dbMember = await orgService.getRepo().findMemberByEmail(organizationId, email);
-    const member =
-      dbMember && dbMember.status === "active"
-        ? dbMember
-        : orgService
-            .listMembers(organizationId)
-            .find((m) => m.email.toLowerCase() === email.toLowerCase().trim() && m.status === "active");
+      const org =
+        orgService.getOrganizationById(organizationId) ||
+        (await orgService.getRepo().findById(organizationId));
+      if (!org) {
+        return reply.status(404).send({
+          error: "ORGANIZATION_NOT_FOUND",
+          message: `Organization '${organizationId}' not found`,
+        });
+      }
 
-    if (!member) {
-      return reply.status(401).send({
-        error: "INVALID_CREDENTIALS",
-        message: `No active member with email '${email}' in organization '${org.name}'`,
-      });
-    }
+      await orgService.flush();
+      const dbMember = await orgService.getRepo().findMemberByEmail(organizationId, email);
+      const member =
+        dbMember && dbMember.status === "active"
+          ? dbMember
+          : orgService
+              .listMembers(organizationId)
+              .find((m) => m.email.toLowerCase() === email.toLowerCase().trim() && m.status === "active");
 
-    const tokenResponse = authService.createMemberToken(member);
-    return reply.status(200).send(tokenResponse);
-  });
+      if (!member) {
+        return reply.status(401).send({
+          error: "INVALID_CREDENTIALS",
+          message: `No active member with email '${email}' in organization '${org.name}'`,
+        });
+      }
+
+      const tokenResponse = authService.createMemberToken(member);
+      return reply.status(200).send(tokenResponse);
+    });
+  }
 
   // 4. Candidate Ephemeral Token Issuance (Admin/Interviewer permission required)
   fastify.post(

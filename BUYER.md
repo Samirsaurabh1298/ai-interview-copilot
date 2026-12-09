@@ -14,7 +14,7 @@ Modern technical hiring is caught between two broken extremes:
 | :--- | :--- | :--- |
 | **Banning AI ("No-AI" LeetCode / Codility)** | Candidates use off-screen ChatGPT/Cursor anyway, while top engineers disengage from unrealistic algorithm trivia. | High false-positive cheating, frustrated senior candidates, weak correlation to on-the-job debugging. |
 | **Allowing Unmanaged AI (Take-Homes / Live Screen-Share)** | Candidates paste prompts into private tools and return working code you cannot attribute. | Hiring managers still spend 60 minutes in follow-up calls guessing whether the candidate actually understood the solution. |
-| **AI Coding Assessment Platform (Governed AI Workspace)** | Candidates work inside a **browser-based, multi-file IDE** with an embedded company-controlled AI assistant, **intentional flawed-AI traps**, and **auto-generated defense questions anchored to their exact edits**. | Clear proof of real codebase debugging, critical AI judgment, and rapid human review via a 90-second replay. |
+| **AI Coding Assessment Platform (Governed AI Workspace)** | Candidates work inside a **browser-based, multi-file IDE** with an embedded company-controlled AI assistant, **intentional flawed-AI traps**, and **auto-generated defense questions anchored to their exact edits**. | Direct evidence of real codebase debugging, critical AI judgment, and rapid human review via a 90-second replay. |
 
 ---
 
@@ -37,8 +37,8 @@ Modern technical hiring is caught between two broken extremes:
 - **EU AI Act Article 50 Transparency:** Every candidate receives explicit AI-policy disclosure before starting, producing a **cryptographic disclosure receipt** permanently embedded inside the final hiring report.
 - **Bias & Fairness Governance:** Built-in compliance console exports **Human-vs-AI Override Audits** and **Zero-AI Fairness Parity** reports (JSON/HTML) for internal legal/EEOC/EU AI Act reviews.
 - **Blind Disability Accommodations:** Recruiters can configure `1.5x` or custom extended time accommodations that adjust server-enforced deadlines while staying **strictly hidden** from blind reviewers.
-- **DPDP / GDPR Data Hygiene:** Configurable automated data-retention purges (`30 / 90 / 180 / 365` days), 1-click hard erasure per candidate session (cascading across session artifacts and redacting invitation/consent PII), masked logs, and zero invasive webcam monitoring or keystroke-cadence surveillance.
-- **Zero-Trust Auth & Isolated Code Execution:** All company and candidate routes enforce strict Bearer JWT authentication; untrusted candidate code runs fail-closed (`RUNNER_EXECUTION_ENABLED=false` by default) and executes in production only inside zero-network, read-only container sandboxes (`gVisor`) completely isolated from company databases, hiring records, and AI API keys.
+- **DPDP / GDPR Data Hygiene:** Configurable automated data-retention purges (`30 / 90 / 180 / 365` days), `owner`/`admin`-authorized 1-click hard erasure per candidate session (preventing candidate evidence-tampering while logging candidate `erasure-request` intake; cascading across session artifacts, in-memory caches, and database records, while scrubbing invitation PII/tokens and disclosure receipts), masked logs, and zero invasive webcam monitoring or keystroke-cadence surveillance.
+- **Zero-Trust Auth & Isolated Code Execution:** All protected company and candidate routes enforce Bearer JWT authentication (with 6 explicit public bootstrap/health/intake routes, and dev-only persona login hard-locked off outside explicit local dev/test opt-in). Untrusted candidate code runs **fail-closed (`RUNNER_EXECUTION_ENABLED=false`) by default**; execution is **designed for** zero-network, read-only `gVisor` (`runsc`) containers isolated from DBs and AI keys (end-to-end Linux `runsc` validation & real image digest pinning remain gated on Staging Gate 2). Treat automated test pass/fail results as an **advisory engineering signal reviewed by humans** alongside code diffs and defense answers.
 
 ### For Finance & Procurement — *Predictable AI Unit Economics*
 - **Hard Per-Candidate AI Cap (`$0.25` Default):** Server-enforced dollar budgets per candidate session guarantee zero runaway token bills—even on reasoning models—with real-time spend tracking, 30-day burn forecasts, and anomaly alerts across providers (**Groq LPU, OpenAI, Anthropic Claude, Google Gemini**).
@@ -88,7 +88,7 @@ Teams control AI policy granularly **section by section** within the same assess
 
 ## 6. Current Readiness & Next Steps for Design Partners
 
-- **Status:** **Pilot RC1** (`React 19 Web Application` primary client, PostgreSQL 16 schema & migrations verified, zero-trust JWT auth + gVisor runner hardening, automated 354-check test suite + 20-candidate concurrency harness).
+- **Status:** **Pilot RC1 (`HEAD = Loop 15.0.3`)** (`React 19 Web Application` primary client, PostgreSQL 16 schema & migrations verified, zero-trust default-deny auth + entropy-checked secrets, honest runner verification & erasure PII redaction, automated **355 workspace unit/integration tests + 1 E2E test (`356` checks)** + 20-candidate concurrency harness). Staging Gate 2 (`gVisor` Linux host validation) and making challenge repositories private / rotating seeds before live hiring rounds are the final cutover prerequisites.
 - **Recommended Pilot Scope:** Start with 1–2 engineering roles using the pre-seeded flagship challenges (or 1 custom ZIP repo), run 5–10 real candidates with **90-second Replay** and **Blind Calibration**, and review the exported **Compliance & Override Audit** before rolling out to broader hiring funnels.
 
 **Deep-Dive Documents:**

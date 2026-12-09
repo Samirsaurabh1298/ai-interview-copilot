@@ -6,6 +6,9 @@ export default defineConfig({
     fileParallelism: false,
     hookTimeout: 30000,
     testTimeout: 30000,
+    env: {
+      ALLOW_DEMO_LOGIN: "true",
+    },
   },
 });
 
