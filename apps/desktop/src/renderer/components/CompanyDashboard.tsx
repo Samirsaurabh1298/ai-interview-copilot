@@ -4245,6 +4245,21 @@ describe("useDebouncedFetch verification suite", () => {
                 </button>
               </div>
 
+              {/* Static Harness Tampering Advisory Flag */}
+              {selectedSubmissionArtifact.reviewFlags && selectedSubmissionArtifact.reviewFlags.length > 0 && (
+                <div
+                  role="alert"
+                  className="p-3 rounded-xl border border-amber-300 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/30 flex items-start gap-2.5 text-amber-900 dark:text-amber-200 text-xs"
+                >
+                  <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                  <div>
+                    {selectedSubmissionArtifact.reviewFlags.map((flag, i) => (
+                      <div key={i} className="font-semibold">{flag}</div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {/* Metrics Grid */}
               <div className="grid grid-cols-4 gap-3">
                 <div className="p-3 rounded-xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-[#111827]">

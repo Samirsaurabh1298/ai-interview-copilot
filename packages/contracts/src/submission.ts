@@ -39,8 +39,64 @@ export const TestExecutionLogSchema = z.object({
   stdout: z.string().optional(),
   stderr: z.string().optional(),
   exitCode: z.number().int().nullable().optional(),
+  reviewFlags: z.array(z.string()).optional(),
 });
 export type TestExecutionLog = z.infer<typeof TestExecutionLogSchema>;
+
+export const HARNESS_TAMPER_REVIEW_FLAG =
+  "Harness-tampering pattern detected — inspect diff.";
+
+export const HARNESS_TAMPER_PATTERNS: ReadonlyArray<{
+  label: string;
+  regex: RegExp;
+}> = [
+  { label: "runner.py", regex: /runner\.py/ },
+  { label: "__file__", regex: /\b__file__\b/ },
+  { label: "_exit", regex: /\b_exit\b/ },
+  { label: "gc.get_objects", regex: /\bgc\.get_objects\b/ },
+  { label: "sys._getframe", regex: /\bsys\._getframe\b/ },
+  { label: "inspect.", regex: /\binspect\./ },
+  { label: "/proc/self", regex: /\/proc\/self/ },
+];
+
+export function detectHarnessTamperPatterns(
+  code?: string,
+  files?: Record<string, string>,
+  taskSubmissions?: Record<
+    string,
+    {
+      codeSubmission?: { code?: string | undefined } | undefined;
+      finalFiles?: Record<string, string> | undefined;
+    }
+  >
+): string[] {
+  const chunks: string[] = [];
+  if (code) chunks.push(code);
+  if (files) {
+    for (const content of Object.values(files)) {
+      if (typeof content === "string") chunks.push(content);
+    }
+  }
+  if (taskSubmissions) {
+    for (const ts of Object.values(taskSubmissions)) {
+      if (ts?.codeSubmission?.code) chunks.push(ts.codeSubmission.code);
+      if (ts?.finalFiles) {
+        for (const content of Object.values(ts.finalFiles)) {
+          if (typeof content === "string") chunks.push(content);
+        }
+      }
+    }
+  }
+  if (chunks.length === 0) return [];
+  const combined = chunks.join("\n");
+  const matched: string[] = [];
+  for (const p of HARNESS_TAMPER_PATTERNS) {
+    if (p.regex.test(combined)) {
+      matched.push(p.label);
+    }
+  }
+  return matched;
+}
 
 // ==============================================================================
 // Immutable Submission Artifact Schema (Task 14 / AD #9)
@@ -129,6 +185,7 @@ export const SubmissionArtifactSchema = z.object({
   multiFileChanges: z.record(z.string(), z.string()).optional(),
   defensePrompts: z.array(DefensePromptSchema).optional(),
   defenseResponses: z.array(DefenseResponseItemSchema).optional(),
+  reviewFlags: z.array(z.string()).optional(),
 });
 
 export type SubmissionArtifact = z.infer<typeof SubmissionArtifactSchema>;
@@ -148,6 +205,7 @@ export const SubmitAssessmentRequestSchema = z.object({
   finalizedBy: z.string().optional(),
   defensePrompts: z.array(DefensePromptSchema).optional(),
   defenseResponses: z.array(DefenseResponseItemSchema).optional(),
+  reviewFlags: z.array(z.string()).optional(),
 });
 
 export type SubmitAssessmentRequest = z.infer<typeof SubmitAssessmentRequestSchema>;

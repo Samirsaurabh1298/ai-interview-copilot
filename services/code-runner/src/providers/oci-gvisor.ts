@@ -354,6 +354,9 @@ export class OciGvisorExecutionProvider implements ExecutionProvider {
       if (env.gvisorVersion) {
         args.splice(1, 0, "--runtime=runsc");
       }
+      if (lang === "python") {
+        args.splice(1, 0, "-i");
+      }
 
       args.push(profile.imageDigest, ...containerCmd);
 
@@ -362,6 +365,9 @@ export class OciGvisorExecutionProvider implements ExecutionProvider {
         encoding: "utf8",
         timeout: profile.executionTimeoutMs + profile.compilationTimeoutMs,
         windowsHide: true,
+        ...(lang === "python"
+          ? { input: JSON.stringify({ s: markers.resultsStartMarker, e: markers.resultsEndMarker }) + "\n" }
+          : {}),
       });
 
       const durationMs = Date.now() - startTime;
@@ -370,18 +376,21 @@ export class OciGvisorExecutionProvider implements ExecutionProvider {
 
       let tests: SingleTestResult[] = [];
       let cleanedStdout = rawStdout.trim();
+      let tamperRejected = false;
       if (lang === "typescript" || lang === "javascript" || lang === "python") {
-        const parsed = parseMarkerResults(rawStdout, markers);
+        const parsed = parseMarkerResults(rawStdout, markers, child.status ?? 1);
         tests = parsed.tests;
         cleanedStdout = parsed.cleanedStdout;
+        tamperRejected = Boolean(parsed.tamperRejected);
       } else if (lang === "go") {
         tests = parseGoTestOutput(rawStdout);
       }
 
       const testsOk =
-        lang === "typescript" || lang === "javascript" || lang === "python"
+        !tamperRejected &&
+        (lang === "typescript" || lang === "javascript" || lang === "python"
           ? tests.length > 0 && tests.every((t) => t.passed)
-          : tests.length === 0 || tests.every((t) => t.passed);
+          : tests.length === 0 || tests.every((t) => t.passed));
 
       return {
         success: child.status === 0,

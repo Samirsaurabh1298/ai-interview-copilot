@@ -6,9 +6,11 @@ import {
   type TaskSubmissionResult,
   type SingleTestResult,
   type ProgrammingLanguage,
+  HARNESS_TAMPER_REVIEW_FLAG,
   SessionState,
   InvalidStateTransitionError,
   SessionLockedError,
+  detectHarnessTamperPatterns,
 } from "@ai-copilot/contracts";
 import { CodeRunnerClient } from "@ai-copilot/code-runner";
 import type { AssessmentSessionService } from "./session.js";
@@ -618,6 +620,14 @@ export class SubmissionService {
         ? req.defensePrompts
         : this.defensePromptsService?.getCachedPrompts(sessionId);
 
+    const tamperPatterns = detectHarnessTamperPatterns(
+      effectiveCode,
+      multiFileChanges,
+      Object.keys(evaluatedTaskSubmissions).length > 0 ? evaluatedTaskSubmissions : req.taskSubmissions
+    );
+    const reviewFlags =
+      tamperPatterns.length > 0 ? [HARNESS_TAMPER_REVIEW_FLAG] : undefined;
+
     // 6. Assemble complete pre-fingerprint payload covering all evidence (Phase 3)
     const artifactDraft: Omit<SubmissionArtifact, "submissionFingerprint"> = {
       id: submissionId,
@@ -643,7 +653,9 @@ export class SubmissionService {
         stdout: sandboxResult.stdout,
         stderr: sandboxResult.stderr,
         exitCode: sandboxResult.exitCode,
+        ...(reviewFlags ? { reviewFlags } : {}),
       },
+      ...(reviewFlags ? { reviewFlags } : {}),
       technicalExplanation: req.technicalExplanation,
       telemetrySummary,
       templateContentHash,

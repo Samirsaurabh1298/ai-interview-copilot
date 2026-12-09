@@ -301,4 +301,39 @@ export function filterAndSortTickets(
     const err = JSON.parse(getRes.body);
     expect(err.error).toBe("FORBIDDEN");
   });
+
+  it("C-1: flags harness-tampering patterns on submission artifact reviewFlags", async () => {
+    const { session, candidateToken, reviewerToken } = await createTestSession();
+
+    const submitRes = await app.inject({
+      method: "POST",
+      url: `/api/v1/sessions/${session.id}/submit`,
+      headers: { Authorization: `Bearer ${candidateToken}` },
+      payload: {
+        finalCode: 'import os\n# reading runner.py / os._exit\nopen("/proc/self/environ")\n',
+        technicalExplanation: "Attempted submission with tamper patterns.",
+      },
+    });
+    expect(submitRes.statusCode).toBe(200);
+    const submitBody = JSON.parse(submitRes.body);
+    expect(Array.isArray(submitBody.artifact.reviewFlags)).toBe(true);
+    expect(
+      submitBody.artifact.reviewFlags.some((f: string) =>
+        f.includes("Harness-tampering pattern detected — inspect diff.")
+      )
+    ).toBe(true);
+
+    const getRes = await app.inject({
+      method: "GET",
+      url: `/api/v1/sessions/${session.id}/submission`,
+      headers: { Authorization: `Bearer ${reviewerToken}` },
+    });
+    expect(getRes.statusCode).toBe(200);
+    const getBody = JSON.parse(getRes.body);
+    expect(
+      getBody.artifact.reviewFlags.some((f: string) =>
+        f.includes("Harness-tampering pattern detected — inspect diff.")
+      )
+    ).toBe(true);
+  });
 });

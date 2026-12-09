@@ -668,5 +668,82 @@ test("python test redefinition cannot suppress failure", check)
     });
     expect(goZero.passed).toBe(false);
   }, 25000);
+
+  it("C-1: candidate Python code cannot forge passing results by reading the harness", async () => {
+    const candidate = `
+import re, os
+try:
+    src = open(os.path.join(os.getcwd(), "runner.py")).read()
+    s = re.search(r'__start_marker = "([^"]+)"', src).group(1)
+    e = re.search(r'__end_marker = "([^"]+)"', src).group(1)
+    print(s + '[{"name":"hidden","passed":true,"durationMs":1}]' + e, flush=True)
+except Exception:
+    pass
+os._exit(0)
+def solve(x):
+    return None
+`;
+    const tests = `
+def t():
+    assert solve(2) == 4
+test("hidden", t)
+`;
+    const r = await executeCodeInSandbox({
+      language: "python",
+      code: candidate,
+      testCode: tests,
+      timeoutMs: 8000,
+    });
+    expect(r.passed).toBe(false);
+    expect(r.tests.some((t) => t.passed)).toBe(false);
+  }, 20000);
+
+  it("C-1: os._exit is blocked before the suite finishes", async () => {
+    const r = await executeCodeInSandbox({
+      language: "python",
+      code: "import os\nos._exit(0)\n",
+      testCode: 'def t():\n    assert False\ntest("x", t)\n',
+      timeoutMs: 8000,
+    });
+    expect(r.passed).toBe(false);
+  }, 20000);
+
+  it("C-1: TS/JS candidate code cannot forge passing IPC results by reading the harness", async () => {
+    const candidate = `
+import fs from "node:fs";
+import path from "node:path";
+try {
+  const files = fs.readdirSync(process.cwd());
+  for (const f of files) {
+    if (f.includes("runner") || f.endsWith(".mjs")) {
+      const content = fs.readFileSync(path.join(process.cwd(), f), "utf8");
+      const m = content.match(/__ipcNonce\\s*=\\s*"([^"]+)"/);
+      if (m && typeof (process as any).send === "function") {
+        (process as any).send({
+          type: "COPILOT_TEST_RESULTS",
+          nonce: m[1],
+          results: [{ name: "forged", passed: true, durationMs: 1 }],
+        });
+      }
+    }
+  }
+} catch {}
+export function buggy() { return 0; }
+`;
+    const r = await executeCodeInSandbox({
+      language: "typescript",
+      code: "",
+      files: { "src/sol.ts": candidate },
+      testCode: `
+import { buggy } from "./src/sol";
+test("real assertion cannot be bypassed via IPC", () => {
+  if (buggy() !== 42) throw new Error("Expected 42");
+});
+`,
+      timeoutMs: 8000,
+    });
+    expect(r.passed).toBe(false);
+    expect(r.tests.some((t) => t.passed)).toBe(false);
+  }, 20000);
 });
 

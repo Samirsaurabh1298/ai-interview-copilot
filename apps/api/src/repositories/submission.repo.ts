@@ -178,6 +178,10 @@ export class SubmissionRepository {
   }
 
   private mapArtifact(row: typeof submissionArtifacts.$inferSelect): SubmissionArtifact {
+    const testExecutionLog = row.testExecutionLog as SubmissionArtifact["testExecutionLog"];
+    const reviewFlags = Array.isArray(testExecutionLog?.reviewFlags) && testExecutionLog.reviewFlags.length > 0
+      ? testExecutionLog.reviewFlags
+      : undefined;
     return {
       id: row.id,
       sessionId: row.sessionId,
@@ -189,7 +193,7 @@ export class SubmissionRepository {
       finalCode: row.finalCode,
       starterCode: row.starterCode,
       codeDiff: row.codeDiff as SubmissionArtifact["codeDiff"],
-      testExecutionLog: row.testExecutionLog as SubmissionArtifact["testExecutionLog"],
+      testExecutionLog,
       technicalExplanation: row.technicalExplanation,
       telemetrySummary: row.telemetrySummary as SubmissionArtifact["telemetrySummary"],
       templateContentHash: row.templateContentHash,
@@ -200,6 +204,7 @@ export class SubmissionRepository {
       multiFileChanges: (row.multiFileChanges as any) ?? undefined,
       defensePrompts: (row.defensePrompts as any) ?? undefined,
       defenseResponses: (row.defenseResponses as any) ?? undefined,
+      ...(reviewFlags ? { reviewFlags } : {}),
     };
   }
 }

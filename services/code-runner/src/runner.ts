@@ -26,14 +26,15 @@ export interface MarkerPair {
 
 export function preparePythonHarnessWorkspace(opts: {
   tmpDir: string;
+  harnessDir?: string;
   request: CodeValidationRequest;
   hasFiles: boolean;
-  markers: MarkerPair;
+  markers?: MarkerPair;
 }): { ok: true; scriptPath: string } | { ok: false; response: CodeValidationResponse } {
   const startTime = Date.now();
-  const { tmpDir, request, hasFiles, markers } = opts;
+  const { tmpDir, harnessDir, request, hasFiles } = opts;
   const codeText = request.code ?? "";
-  const scriptPath = path.join(tmpDir, "runner.py");
+  const scriptPath = path.join(harnessDir ?? tmpDir, "runner.py");
   let pyTestEntryAbsPath: string | null = null;
 
   if (hasFiles && request.entryTestFile) {
@@ -64,42 +65,42 @@ export function preparePythonHarnessWorkspace(opts: {
   const candidateFilePath = path.join(tmpDir, "__candidate_code__.py");
   fs.writeFileSync(candidateFilePath, codeText, "utf8");
 
+  // NOTE: Result markers are NEVER embedded in runner.py; they are read once from stdin
+  // into closure variables, stdin is closed, and runner.py unlinks itself before candidate runs.
   const harnessCode = `
 import time
 import sys
 import json
 import os
 import builtins
+import importlib
 
 # Expose materialized workspace directory on sys.path for multi-file imports
 sys.path.insert(0, os.getcwd())
 
-# === Security Sandbox Trap Layer ===
-class BlockedSecurityModule:
-    def __getattr__(self, name):
-        raise RuntimeError("SecurityException: Access to network or subprocess modules is prohibited in sandbox.")
-
-for mod in ["_socket", "socket", "ssl", "urllib", "urllib.request", "requests", "http", "http.client", "http2", "subprocess", "multiprocessing"]:
-    sys.modules[mod] = BlockedSecurityModule()
-
-try:
-    os.system = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("SecurityException: Process execution is prohibited."))
-    os.popen = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("SecurityException: Process execution is prohibited."))
-    for __exec_fn in ("execl", "execle", "execlp", "execlpe", "execv", "execve", "execvp", "execvpe", "spawnl", "spawnle", "spawnlp", "spawnlpe", "spawnv", "spawnve", "spawnvp", "spawnvpe", "fork", "forkpty"):
-        if hasattr(os, __exec_fn):
-            setattr(os, __exec_fn, lambda *a, **k: (_ for _ in ()).throw(RuntimeError("SecurityException: Process execution is prohibited.")))
-except Exception:
-    pass
-
-__real_exit = sys.exit
-__can_exit = False
-def safe_exit(code=0):
-    if not __can_exit:
-        raise RuntimeError("SecurityException: Calling sys.exit() directly inside assessment solution is prohibited.")
-    __real_exit(code)
-sys.exit = safe_exit
-
 def __copilot_create_harness():
+    __nonce_line = sys.stdin.readline().strip()
+    try:
+        sys.stdin.close()
+    except Exception:
+        pass
+    try:
+        os.close(0)
+    except Exception:
+        pass
+    __parsed_nonces = json.loads(__nonce_line) if __nonce_line else {}
+    del __nonce_line
+    __start_marker = __parsed_nonces.get("s", "")
+    __end_marker = __parsed_nonces.get("e", "")
+    del __parsed_nonces
+
+    __real_unlink = os.unlink
+    try:
+        if os.path.exists(__file__):
+            __real_unlink(__file__)
+    except Exception:
+        pass
+
     __tests_store = []
     __append = list.append
     __perf = time.perf_counter
@@ -108,8 +109,6 @@ def __copilot_create_harness():
     __len = builtins.len
     __str = builtins.str
     __round = builtins.round
-    __start_marker = ${JSON.stringify(markers.resultsStartMarker)}
-    __end_marker = ${JSON.stringify(markers.resultsEndMarker)}
 
     def register_test(name, fn):
         __append(__tests_store, (name, fn))
@@ -133,6 +132,49 @@ def __copilot_create_harness():
     return register_test, run_all
 
 __copilot_register_test, __copilot_run_all = __copilot_create_harness()
+
+# === Security Sandbox Trap Layer ===
+class BlockedSecurityModule:
+    def __getattr__(self, name):
+        raise RuntimeError("SecurityException: Access to network or subprocess modules is prohibited in sandbox.")
+
+for mod in [
+    "_socket", "socket", "ssl", "urllib", "urllib.request", "requests",
+    "http", "http.client", "http2", "subprocess", "multiprocessing",
+    "_posixsubprocess", "posix", "nt", "ctypes", "_ctypes",
+]:
+    sys.modules[mod] = BlockedSecurityModule()
+
+def __blocked_reload(*a, **k):
+    raise RuntimeError("SecurityException: Module reloading is prohibited in sandbox.")
+try:
+    importlib.reload = __blocked_reload
+except Exception:
+    pass
+
+try:
+    os.system = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("SecurityException: Process execution is prohibited."))
+    os.popen = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("SecurityException: Process execution is prohibited."))
+    for __exec_fn in (
+        "_exit", "kill", "abort",
+        "execl", "execle", "execlp", "execlpe",
+        "execv", "execve", "execvp", "execvpe",
+        "spawnl", "spawnle", "spawnlp", "spawnlpe",
+        "spawnv", "spawnve", "spawnvp", "spawnvpe",
+        "fork", "forkpty",
+    ):
+        if hasattr(os, __exec_fn):
+            setattr(os, __exec_fn, lambda *a, **k: (_ for _ in ()).throw(RuntimeError("SecurityException: Process exit or spawn is prohibited.")))
+except Exception:
+    pass
+
+__real_exit = sys.exit
+__can_exit = False
+def safe_exit(code=0):
+    if not __can_exit:
+        raise RuntimeError("SecurityException: Calling sys.exit() directly inside assessment solution is prohibited.")
+    __real_exit(code)
+sys.exit = safe_exit
 
 # Execute candidate code FIRST before locking test registration into namespace
 with open(${JSON.stringify(candidateFilePath)}, "r", encoding="utf-8") as __cf:
@@ -372,23 +414,48 @@ run().catch((err) => {
 
 export function parseMarkerResults(
   stdout: string,
-  markers: MarkerPair
-): { tests: SingleTestResult[]; cleanedStdout: string } {
-  let tests: SingleTestResult[] = [];
+  markers: MarkerPair,
+  exitCode?: number
+): { tests: SingleTestResult[]; cleanedStdout: string; tamperRejected?: boolean } {
   const escapedStart = markers.resultsStartMarker.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const escapedEnd = markers.resultsEndMarker.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const markerRegex = new RegExp(`${escapedStart}(.*?)${escapedEnd}`);
-  const match = stdout.match(markerRegex);
-  if (match && match[1]) {
+  const globalRegex = new RegExp(`${escapedStart}(.*?)${escapedEnd}`, "g");
+  const matches = Array.from(stdout.matchAll(globalRegex));
+  const cleanedStdout = stdout.replace(globalRegex, "").trim();
+
+  if (matches.length !== 1) {
+    return {
+      tests: [],
+      cleanedStdout,
+      tamperRejected: matches.length > 1,
+    };
+  }
+
+  let tests: SingleTestResult[] = [];
+  const rawPayload = matches[0]?.[1];
+  if (rawPayload) {
     try {
-      tests = JSON.parse(match[1]);
+      const parsed = JSON.parse(rawPayload);
+      if (Array.isArray(parsed)) {
+        tests = parsed;
+      }
     } catch {
-      // Fallback if parsing fails
+      return { tests: [], cleanedStdout, tamperRejected: true };
     }
   }
+
+  // Enforce strict exit-code <-> test result agreement:
+  // exitCode === 0 requires non-empty passing suite; non-zero exitCode cannot report all-passed.
+  if (exitCode !== undefined && tests.length > 0) {
+    const allPassed = tests.every((t) => t.passed);
+    if ((exitCode === 0 && !allPassed) || (exitCode !== 0 && allPassed)) {
+      return { tests: [], cleanedStdout, tamperRejected: true };
+    }
+  }
+
   return {
     tests,
-    cleanedStdout: stdout.replace(markerRegex, "").trim(),
+    cleanedStdout,
   };
 }
 
@@ -406,12 +473,14 @@ export async function executeCodeInSandbox(
   }
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ai-copilot-sandbox-"));
+  let pyHarnessDir: string | undefined;
 
   try {
     let scriptPath: string;
     let binary: string;
     let args: string[];
     let useIpc = false;
+    let stdinData: string | undefined;
 
     const hasFiles = Boolean(request.files && Object.keys(request.files).length > 0);
     const resultNonce = crypto.randomBytes(16).toString("hex");
@@ -484,8 +553,10 @@ export async function executeCodeInSandbox(
           error: "COMPILER_NOT_FOUND: Python binary not found",
         };
       }
+      pyHarnessDir = fs.mkdtempSync(path.join(os.tmpdir(), "ai-copilot-py-harness-"));
       const prepared = preparePythonHarnessWorkspace({
         tmpDir,
+        harnessDir: pyHarnessDir,
         request,
         hasFiles,
         markers,
@@ -496,6 +567,8 @@ export async function executeCodeInSandbox(
       scriptPath = prepared.scriptPath;
       binary = pythonBinary;
       args = ["-u", scriptPath];
+      stdinData =
+        JSON.stringify({ s: markers.resultsStartMarker, e: markers.resultsEndMarker }) + "\n";
     } else {
       throw new Error(`Unsupported sandbox language: ${request.language}`);
     }
@@ -507,6 +580,7 @@ export async function executeCodeInSandbox(
       timeoutMs: request.timeoutMs,
       useIpc,
       expectedIpcNonce: ipcNonce,
+      ...(stdinData !== undefined ? { stdinData } : {}),
       env: {
         PATH: process.env.PATH || "",
         NODE_ENV: "test",
@@ -515,12 +589,19 @@ export async function executeCodeInSandbox(
     });
 
     const durationMs = Date.now() - startTime;
-    const parsedFromMarker = parseMarkerResults(executionResult.stdout, markers);
+    const parsedFromMarker = parseMarkerResults(
+      executionResult.stdout,
+      markers,
+      executionResult.exitCode
+    );
     const tests: SingleTestResult[] = useIpc
       ? executionResult.ipcResults ?? []
       : parsedFromMarker.tests;
 
-    const allTestsPassed = tests.length > 0 && tests.every((t) => t.passed);
+    const allTestsPassed =
+      !parsedFromMarker.tamperRejected &&
+      tests.length > 0 &&
+      tests.every((t) => t.passed);
 
     return {
       success: true,
@@ -538,6 +619,13 @@ export async function executeCodeInSandbox(
       fs.rmSync(tmpDir, { recursive: true, force: true });
     } catch {
       // Ignore temporary cleanup errors
+    }
+    if (pyHarnessDir) {
+      try {
+        fs.rmSync(pyHarnessDir, { recursive: true, force: true });
+      } catch {
+        // Ignore temporary cleanup errors
+      }
     }
   }
 }
@@ -558,6 +646,7 @@ function runProcessIsolated(opts: {
   env: NodeJS.ProcessEnv;
   useIpc?: boolean;
   expectedIpcNonce?: string;
+  stdinData?: string;
 }): Promise<ProcessResult> {
   return new Promise((resolve) => {
     let stdout = "";
@@ -565,12 +654,18 @@ function runProcessIsolated(opts: {
     let killedByTimeout = false;
     let ipcResults: SingleTestResult[] | undefined;
 
+    const stdinMode = opts.stdinData !== undefined ? "pipe" : "ignore";
     const child = spawn(opts.binary, opts.args, {
       cwd: opts.cwd,
       env: opts.env,
-      stdio: opts.useIpc ? ["ignore", "pipe", "pipe", "ipc"] : ["ignore", "pipe", "pipe"],
+      stdio: opts.useIpc ? [stdinMode, "pipe", "pipe", "ipc"] : [stdinMode, "pipe", "pipe"],
       windowsHide: true,
     });
+
+    if (opts.stdinData !== undefined && child.stdin) {
+      child.stdin.write(opts.stdinData);
+      child.stdin.end();
+    }
 
     const timer = setTimeout(() => {
       killedByTimeout = true;
