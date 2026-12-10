@@ -21,7 +21,7 @@ Modern technical hiring is caught between two broken extremes:
 ## 2. Value by Stakeholder
 
 ### For VPs of Engineering & CTOs — *Real Signal, Less Senior Engineer Burnout*
-- **Real Repository Debugging, Not Toy Puzzles:** Test candidates on 3–5 file repositories across TypeScript/React, Node.js, Python, and Go (plus polyglot Java, C++, and Rust), or upload your team's own anonymized repository via ZIP.
+- **Real Repository Debugging, Not Toy Puzzles:** Test candidates on 3–5 file repositories across TypeScript/React, Node.js, Python, and Go (plus custom challenges in Java, C++, and Rust when enabled in container runtimes), or upload your team's own anonymized repository via ZIP.
 - **Catch Blind Copy-Pasters Automatically (`Flawed Junior` Trap):** Enable our deliberate weak-AI mode on debugging sections. The built-in assistant suggests plausible-looking fixes containing subtle edge-case or concurrency bugs—revealing whether a candidate blindly clicks *Accept* or inspects diffs critically before shipping.
 - **Automated Diff-Anchored Defense:** When a candidate submits, the platform inspects the exact lines they changed and which AI patches they accepted or rejected, then generates targeted comprehension questions they must answer before final submission.
 - **Review 60 Minutes of Work in 90 Seconds:** Hiring managers watch a synchronized **90-second Session Replay** (`1x` / `2x` / `4x`) that jumps straight to key inflection points—first passing tests, accepted/rejected AI patches, large unattributed pastes, and pauses.
@@ -30,15 +30,15 @@ Modern technical hiring is caught between two broken extremes:
 - **Zero Downloads for Candidates:** Runs cleanly in any modern browser (**WCAG 2.2 AA** accessible, light & dark modes) from a single time-bound invite link.
 - **Launch in Minutes:** Clone any of **5 pre-built multi-file flagship assessments** out of the box, or mix conceptual MCQs, short-answer trade-offs, and multi-file repo tasks into one timed evaluation.
 - **Practice Mode & Candidate Fairness:** Candidates who choose to solve challenges with **zero AI** are **never penalized**—scoring weights dynamically redistribute across technical fundamentals so strong autonomous engineers compete on a level playing field.
-- **ATS & Workflow Ready:** Passwordless Magic Link team login, role-based access (`Owner`, `Admin`, `Interviewer`, `Reviewer`), signed ATS/HRIS webhooks, and 1-click tamper-evident HTML/PDF decision reports.
+- **Signed Webhooks for ATS/HRIS Integration:** Passwordless Magic Link team login, role-based access (`Owner`, `Admin`, `Interviewer`, `Reviewer`), HMAC-signed ATS/HRIS webhook events, and 1-click cryptographically signed HTML/PDF decision reports.
 
 ### For InfoSec, Legal & HR Compliance — *EU AI Act & Privacy Built In*
-- **Zero Auto-Rejection Bots:** AI and telemetry never auto-reject or assign 0–100 "suspicion risk scores." Human reviewers score a structured 7-dimension rubric independently (blind calibration flags `>15%` reviewer disagreement automatically) and own every hiring decision.
-- **EU AI Act Article 50 Transparency:** Every candidate receives explicit AI-policy disclosure before starting, producing a **cryptographic disclosure receipt** permanently embedded inside the final hiring report.
-- **Bias & Fairness Governance:** Built-in compliance console exports **Human-vs-AI Override Audits** and **Zero-AI Fairness Parity** reports (JSON/HTML) for internal legal/EEOC/EU AI Act reviews.
+- **Zero Auto-Rejection Bots:** AI and telemetry never auto-reject or assign 0–100 "suspicion risk scores." Human reviewers score a structured 7-dimension rubric independently first (blind calibration flags `>15%` reviewer disagreement automatically); an optional advisory AI scoring draft unlocks read-only only *after* a human submits their own scorecard.
+- **EU AI Act Article 50 Transparency:** Every candidate receives explicit per-section AI-policy disclosure before starting, producing a **signed disclosure receipt** permanently embedded inside the final hiring report.
+- **Bias & Fairness Governance:** Built-in compliance console exports **Human-vs-AI Override Audits** and **Zero-AI Fairness Parity** reports (JSON/HTML) comparing AI-assisted vs. zero-AI candidate outcomes for internal governance and EU AI Act readiness reviews.
 - **Blind Disability Accommodations:** Recruiters can configure `1.5x` or custom extended time accommodations that adjust server-enforced deadlines while staying **strictly hidden** from blind reviewers.
 - **DPDP / GDPR Data Hygiene:** Configurable automated data-retention purges (`30 / 90 / 180 / 365` days), `owner`/`admin`-authorized 1-click hard erasure per candidate session (preventing candidate evidence-tampering while logging candidate `erasure-request` intake; cascading across session artifacts, in-memory caches, and database records, while scrubbing invitation PII/tokens and disclosure receipts), masked logs, and zero invasive webcam monitoring or keystroke-cadence surveillance.
-- **Zero-Trust Auth & Isolated Code Execution:** All protected company and candidate routes enforce Bearer JWT authentication (with 6 explicit public bootstrap/health/intake routes, and dev-only persona login hard-locked off outside explicit local dev/test opt-in). Untrusted candidate code runs **fail-closed (`RUNNER_EXECUTION_ENABLED=false`) by default**; execution is **designed for** zero-network, read-only `gVisor` (`runsc`) containers isolated from DBs and AI keys (end-to-end Linux `runsc` validation & real image digest pinning remain gated on Staging Gate 2). Treat automated test pass/fail results as an **advisory engineering signal reviewed by humans** alongside code diffs and defense answers.
+- **Strict Access Control & Gated Code Execution:** All company and candidate workspaces enforce token-based role authentication, with demo logins disabled outside local development. Untrusted candidate code execution is **disabled by default** until isolated zero-network container sandboxing is certified for your deployment, and automated test results serve as an **advisory engineering signal reviewed by humans** alongside code diffs and defense answers.
 
 ### For Finance & Procurement — *Predictable AI Unit Economics*
 - **Hard Per-Candidate AI Cap (`$0.25` Default):** Server-enforced dollar budgets per candidate session guarantee zero runaway token bills—even on reasoning models—with real-time spend tracking, 30-day burn forecasts, and anomaly alerts across providers (**Groq LPU, OpenAI, Anthropic Claude, Google Gemini**).
@@ -55,7 +55,7 @@ Modern technical hiring is caught between two broken extremes:
 3. **Multi-File Debugging & Explicit Diff Review**  
    The candidate navigates repository files, runs unit tests, and queries the built-in AI. **AI assistants cannot silently overwrite candidate code**—every AI suggestion opens a clear diff comparison where the candidate must consciously **Accept** or **Reject** changes.
 4. **Diff-Anchored Defense → 90s Replay & Decision Report**  
-   On clicking **Submit**, the candidate explains their root cause and answers tailored questions tied to their actual code edits. Reviewers audit the 90-second replay, complete blind rubric calibration, and export a signed decision report or push results directly to your ATS.
+   On clicking **Submit**, the candidate explains their root cause and answers tailored questions tied to their actual code edits. Reviewers audit the 90-second replay, complete blind rubric calibration, and export a signed decision report or trigger signed webhook events to your ATS/HRIS workflow.
 
 ---
 
@@ -82,13 +82,20 @@ Teams control AI policy granularly **section by section** within the same assess
 | **Python Platform** | Python 3.12 | Sliding-window rate limiter race conditions & burst-boundary failures. | Tests attention to concurrency & time-window invariants. |
 | **Systems / Concurrency** | Go 1.23 | Bounded worker pool channel deadlocks, context cancellation leaks & goroutine panics. | Evaluates strict Go concurrency review over AI guesses. |
 
-*(Teams can also author custom challenges in Java 21, C++ GCC 14, and Rust 1.81 or import multi-file repositories directly via ZIP.)*
+*(Teams can also author and grade custom challenges in Java 21, C++ GCC 14, and Rust 1.81 in certified container environments, or import multi-file repositories directly via ZIP.)*
 
 ---
 
 ## 6. Current Readiness & Next Steps for Design Partners
 
-- **Status:** **Pilot RC1 (`HEAD = Loop 15.0.3`)** (`React 19 Web Application` primary client, PostgreSQL 16 schema & migrations verified, zero-trust default-deny auth + entropy-checked secrets, honest runner verification & erasure PII redaction, automated **355 workspace unit/integration tests + 1 E2E test (`356` checks)** + 20-candidate concurrency harness). Staging Gate 2 (`gVisor` Linux host validation) and making challenge repositories private / rotating seeds before live hiring rounds are the final cutover prerequisites.
+- **Status:** **Pilot Release Candidate** (`React 19 Web Application` primary client, PostgreSQL 16 schema verified, strict role-based authentication, encrypted candidate email/SMTP support, cryptographic disclosure receipts, and continuous automated verification in [GitHub Actions CI](./.github/workflows/ci.yml) + 20-candidate concurrency drill).
+
+### Pilot Limitations (Read Before Production Rollout)
+
+- **Code execution gated pending sandbox certification:** Candidate test execution ships disabled by default so untrusted code never runs without container isolation until Linux sandbox certification is completed for your host environment.
+- **Single API instance topology:** Pilot deployments run a single API server instance safeguarded by database locks; horizontal multi-instance scaling is planned post-pilot.
+- **Webhook-only ATS/HRIS integration:** Outbound events use signed webhooks rather than turnkey native connectors (no prebuilt Greenhouse/Lever marketplace app yet).
+- **Isolated sample challenge catalog:** Public practice templates are restricted to Practice Studio in pilot/production deployments; hiring teams import custom ZIP repositories or configure private deployment challenge seeds before live hiring rounds.
 - **Recommended Pilot Scope:** Start with 1–2 engineering roles using the pre-seeded flagship challenges (or 1 custom ZIP repo), run 5–10 real candidates with **90-second Replay** and **Blind Calibration**, and review the exported **Compliance & Override Audit** before rolling out to broader hiring funnels.
 
 **Deep-Dive Documents:**
