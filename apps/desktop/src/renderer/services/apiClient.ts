@@ -63,6 +63,7 @@ import type {
   DisclosureReceipt,
   OverrideAuditReport,
   RetentionPurgeLog,
+  ZipImportResult,
 } from "@ai-copilot/contracts";
 
 const rawEnvApiBase = (
@@ -1423,6 +1424,34 @@ export class ApiClient {
       throw new Error(err.message || "Failed to fetch AI disclosure receipts");
     }
     return (await res.json()) as { receipts: DisclosureReceipt[]; total: number };
+  }
+
+  public static async uploadRepositoryZip(
+    zipBase64: string,
+    filename: string,
+    token?: string
+  ): Promise<ZipImportResult> {
+    const res = await fetch(`${API_BASE_URL}/templates/repository/upload-zip`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...this.authHeaders(token),
+      },
+      body: JSON.stringify({ zipBase64, filename }),
+    });
+    const data = (await res.json().catch(() => ({}))) as ZipImportResult & {
+      message?: string;
+      error?: string;
+    };
+    if (!res.ok) {
+      throw new Error(
+        data.message ||
+          (data.error
+            ? `Upload failed with status ${res.status}: ${data.error}`
+            : `Upload failed with status ${res.status}`)
+      );
+    }
+    return data;
   }
 }
 

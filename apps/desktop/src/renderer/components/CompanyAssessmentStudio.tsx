@@ -224,25 +224,8 @@ export const CompanyAssessmentStudio: React.FC<CompanyAssessmentStudioProps> = (
       const reader = new FileReader();
       reader.onload = async () => {
         try {
-          const rawBase64 = (reader.result as string).split(",")[1];
-          const token = localStorage.getItem("auth_token") || "";
-          const response = await fetch("http://127.0.0.1:4000/api/v1/templates/repository/upload-zip", {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              ...(token ? { Authorization: `Bearer ${token}` } : {}),
-            },
-            body: JSON.stringify({ zipBase64: rawBase64, filename: file.name }),
-          });
-
-          const data = await response.json();
-          if (!response.ok) {
-            setZipNotice({
-              type: "error",
-              text: data.message || `Upload failed with status ${response.status}: ${data.error}`,
-            });
-            return;
-          }
+          const rawBase64 = ((reader.result as string) || "").split(",")[1] || "";
+          const data = await ApiClient.uploadRepositoryZip(rawBase64, file.name);
 
           if (selectedTask && selectedTask.type === "repository_task") {
             const updatedFiles = data.files.map((f: any) => ({
