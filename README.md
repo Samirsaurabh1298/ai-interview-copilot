@@ -72,7 +72,7 @@ Open **`http://localhost:5173`**. *(Note: `RUNNER_EXECUTION_ENABLED` defaults to
 
 ```bash
 pnpm run typecheck                    # 12 / 12 workspace projects passing strict tsc --noEmit
-pnpm test                             # 355 / 355 unit & integration tests passing across 59 test files (12 packages)
+pnpm test                             # Linux/macOS full workspace test suite (on Windows use: pnpm -r --workspace-concurrency=1 run test)
 pnpm run test:e2e                     # 1 / 1 end-to-end journey test passing (e2e/critical-journey.e2e.test.tsx)
 pnpm run verify:load -- --self-hosted # 20-candidate concurrency & invariant load drill (0 invariant failures)
 ```

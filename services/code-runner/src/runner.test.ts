@@ -1,5 +1,18 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, beforeAll } from "vitest";
+import { checkBinaryExists } from "./compilers.js";
 import { executeCodeInSandbox } from "./runner.js";
+
+const hasGo = checkBinaryExists("go");
+const hasJava = checkBinaryExists("javac");
+const hasCpp = checkBinaryExists("g++") || checkBinaryExists("clang++");
+const hasCargoBinary = checkBinaryExists("cargo");
+const hasRustLinker =
+  process.platform !== "win32" || checkBinaryExists("link") || checkBinaryExists("lld-link");
+const hasRust = hasCargoBinary && hasRustLinker;
+
+console.info(
+  `[runner.test] Toolchain matrix -> go=${hasGo}, java=${hasJava}, cpp=${hasCpp}, rust=${hasRust} (cargo=${hasCargoBinary}, linker=${hasRustLinker})`
+);
 
 describe("Isolated Code Runner", () => {
   it("executes valid code and returns passing test results", async () => {
@@ -268,41 +281,176 @@ test("test_two_sum_negatives", test_two_sum_negatives)
     expect(result.tests[1]?.passed).toBe(true);
   }, 15000);
 
-  it("routes compiled Go/Java/C++/Rust through real compilers (failing honestly with COMPILER_NOT_FOUND when missing, never fake brace-counting)", async () => {
-    const goResult = await executeCodeInSandbox({
-      language: "go",
-      code: `
-package main
+  describe.skipIf(!hasGo)(
+    "Polyglot Go [toolchain present — real compiler execution]",
+    () => {
+      beforeAll(async () => {
+        await executeCodeInSandbox({
+          language: "go",
+          code: "package main\nfunc Warm(x int) int { return x }",
+          testCode: "package main\nimport \"testing\"\nfunc TestWarm(t *testing.T) { if Warm(1) != 1 { t.Fatal(\"fail\") } }",
+          timeoutMs: 15000,
+        });
+      }, 60_000);
 
-type LRUCache struct {
-    capacity int
-    items    map[string]string
-}
+      it("detects failing Go assertions accurately and passes valid fixes", async () => {
+        const failRes = await executeCodeInSandbox({
+          language: "go",
+          code: "package main\nfunc Add(a, b int) int { return a - b }",
+          testCode: "package main\nimport \"testing\"\nfunc TestFailingBehavior(t *testing.T) { if Add(2, 3) != 5 { t.Fatal(\"real assertion failure\") } }",
+          timeoutMs: 15000,
+        });
+        expect(failRes.passed).toBe(false);
+        expect(failRes.tests.some((t) => t.name === "TestFailingBehavior" && !t.passed)).toBe(true);
 
-func NewLRUCache(cap int) *LRUCache {
-    return &LRUCache{capacity: cap, items: make(map[string]string)}
-}
-`,
-      testCode: `
-package main
-import "testing"
-func TestFailingBehavior(t *testing.T) {
-    t.Fatal("real assertion failure")
-}
-`,
-      timeoutMs: 15000,
-    });
-
-    // Either go is missing (COMPILER_NOT_FOUND, success:false, passed:false) OR go executed and failed TestFailingBehavior (passed:false).
-    // In BOTH cases it MUST NOT falsely pass!
-    expect(goResult.passed).toBe(false);
-    if (goResult.exitCode === 127) {
-      expect(goResult.success).toBe(false);
-      expect(goResult.stderr).toContain("COMPILER_NOT_FOUND");
-    } else {
-      expect(goResult.tests.some((t) => t.name === "TestFailingBehavior" && !t.passed)).toBe(true);
+        const passRes = await executeCodeInSandbox({
+          language: "go",
+          code: "package main\nfunc Add(a, b int) int { return a + b }",
+          testCode: "package main\nimport \"testing\"\nfunc TestPassingBehavior(t *testing.T) { if Add(2, 3) != 5 { t.Fatal(\"fail\") } }",
+          timeoutMs: 15000,
+        });
+        expect(passRes.passed, `stderr=${passRes.stderr}\nstdout=${passRes.stdout}`).toBe(true);
+      }, 60_000);
     }
-  }, 20000);
+  );
+
+  describe.skipIf(hasGo)(
+    "Polyglot Go [toolchain absent — asserting COMPILER_NOT_FOUND]",
+    () => {
+      it("fails honestly with COMPILER_NOT_FOUND when go binary is absent", async () => {
+        const goResult = await executeCodeInSandbox({
+          language: "go",
+          code: "package main\nfunc Add(a, b int) int { return a + b }",
+          testCode: "package main\nimport \"testing\"\nfunc TestAdd(t *testing.T) {}",
+          timeoutMs: 5000,
+        });
+        expect(goResult.success).toBe(false);
+        expect(goResult.passed).toBe(false);
+        expect(goResult.exitCode).toBe(127);
+        expect(goResult.stderr).toContain("COMPILER_NOT_FOUND");
+      }, 60_000);
+    }
+  );
+
+  describe.skipIf(!hasJava)(
+    "Polyglot Java [toolchain present — real javac execution]",
+    () => {
+      it("compiles and runs Java test suites cleanly", async () => {
+        const passRes = await executeCodeInSandbox({
+          language: "java",
+          code: "public class Solution { public static int add(int a, int b) { return a + b; } }",
+          testCode: "public class SolutionTest { public static void main(String[] args) { if (Solution.add(2, 3) != 5) throw new RuntimeException(\"fail\"); } }",
+          timeoutMs: 15000,
+        });
+        expect(passRes.passed, `stderr=${passRes.stderr}\nstdout=${passRes.stdout}`).toBe(true);
+      }, 60_000);
+    }
+  );
+
+  describe.skipIf(hasJava)(
+    "Polyglot Java [toolchain absent — asserting COMPILER_NOT_FOUND]",
+    () => {
+      it("fails honestly with COMPILER_NOT_FOUND when javac is absent", async () => {
+        const res = await executeCodeInSandbox({
+          language: "java",
+          code: "public class Solution {}",
+          testCode: "public class SolutionTest { public static void main(String[] args) {} }",
+          timeoutMs: 5000,
+        });
+        expect(res.passed).toBe(false);
+        expect(res.exitCode).toBe(127);
+        expect(res.stderr).toContain("COMPILER_NOT_FOUND");
+      }, 60_000);
+    }
+  );
+
+  describe.skipIf(!hasCpp)(
+    "Polyglot C++ [toolchain present — real g++/clang++ execution]",
+    () => {
+      it("compiles and runs C++20 assertions cleanly", async () => {
+        const passRes = await executeCodeInSandbox({
+          language: "cpp",
+          code: "int add(int a, int b) { return a + b; }",
+          testCode: "#include <cassert>\nint add(int a, int b);\nint main() { assert(add(2, 3) == 5); return 0; }",
+          timeoutMs: 15000,
+        });
+        expect(passRes.passed, `stderr=${passRes.stderr}\nstdout=${passRes.stdout}`).toBe(true);
+      }, 60_000);
+    }
+  );
+
+  describe.skipIf(hasCpp)(
+    "Polyglot C++ [toolchain absent — asserting COMPILER_NOT_FOUND]",
+    () => {
+      it("fails honestly with COMPILER_NOT_FOUND when g++/clang++ is absent", async () => {
+        const res = await executeCodeInSandbox({
+          language: "cpp",
+          code: "int add(int a, int b) { return a + b; }",
+          testCode: "int main() { return 0; }",
+          timeoutMs: 5000,
+        });
+        expect(res.passed).toBe(false);
+        expect(res.exitCode).toBe(127);
+        expect(res.stderr).toContain("COMPILER_NOT_FOUND");
+      }, 60_000);
+    }
+  );
+
+  describe.skipIf(!hasRust)(
+    "Polyglot Rust [toolchain present — real cargo test execution]",
+    () => {
+      beforeAll(async () => {
+        await executeCodeInSandbox({
+          language: "rust",
+          code: "pub fn warm(x: i32) -> i32 { x }",
+          testCode: "#[test] fn warm_ok() { assert_eq!(super::warm(1), 1); }",
+          timeoutMs: 15000,
+        });
+      }, 60_000);
+
+      it("compiles and runs Rust offline tests cleanly", async () => {
+        const passRes = await executeCodeInSandbox({
+          language: "rust",
+          code: "pub fn add(a: i32, b: i32) -> i32 { a + b }",
+          testCode: "#[test] fn adds_numbers() { assert_eq!(super::add(2, 3), 5); }",
+          timeoutMs: 15000,
+        });
+        expect(passRes.passed, `stderr=${passRes.stderr}\nstdout=${passRes.stdout}`).toBe(true);
+      }, 60_000);
+    }
+  );
+
+  describe.skipIf(hasCargoBinary)(
+    "Polyglot Rust [toolchain absent — asserting COMPILER_NOT_FOUND]",
+    () => {
+      it("fails honestly with COMPILER_NOT_FOUND when cargo is absent", async () => {
+        const res = await executeCodeInSandbox({
+          language: "rust",
+          code: "pub fn add(a: i32, b: i32) -> i32 { a + b }",
+          testCode: "#[test] fn adds_numbers() { assert_eq!(super::add(2, 3), 5); }",
+          timeoutMs: 5000,
+        });
+        expect(res.passed).toBe(false);
+        expect(res.exitCode).toBe(127);
+        expect(res.stderr).toContain("COMPILER_NOT_FOUND");
+      }, 60_000);
+    }
+  );
+
+  describe.skipIf(!hasCargoBinary || hasRustLinker)(
+    "Polyglot Rust [cargo present without native linker — fails honestly]",
+    () => {
+      it("fails honestly on missing host linker rather than faking pass", async () => {
+        const res = await executeCodeInSandbox({
+          language: "rust",
+          code: "pub fn add(a: i32, b: i32) -> i32 { a + b }",
+          testCode: "#[test] fn adds_numbers() { assert_eq!(super::add(2, 3), 5); }",
+          timeoutMs: 15000,
+        });
+        expect(res.passed).toBe(false);
+      }, 60_000);
+    }
+  );
 
   it("isolates TS/JS test registry and IPC results so candidate code cannot tamper with test state or forge stdout markers", async () => {
     const attackResult = await executeCodeInSandbox({

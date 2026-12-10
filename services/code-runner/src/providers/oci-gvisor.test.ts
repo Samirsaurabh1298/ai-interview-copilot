@@ -1,8 +1,13 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, beforeAll } from "vitest";
 import { OciGvisorExecutionProvider } from "./oci-gvisor.js";
-import { executePolyglotCompiler } from "../compilers.js";
+import { checkBinaryExists, executePolyglotCompiler } from "../compilers.js";
 import { CodeRunnerClient } from "../client.js";
 import { LANGUAGE_RUNTIME_PROFILES } from "@ai-copilot/contracts";
+
+const hasGoToolchain = checkBinaryExists("go");
+console.info(
+  `[oci-gvisor.test] Go toolchain ${hasGoToolchain ? "DETECTED (running live go test branch)" : "ABSENT (running COMPILER_NOT_FOUND branch)"}`
+);
 
 describe("LOOP 9 — OCI / gVisor Runner & Security Verification", () => {
   const provider = new OciGvisorExecutionProvider();
@@ -51,25 +56,61 @@ describe("LOOP 9 — OCI / gVisor Runner & Security Verification", () => {
     }
   }, 15000);
 
-  it("executes polyglot compiler runner and fails honestly with COMPILER_NOT_FOUND when toolchain is absent", () => {
-    // Test Go compiler runner
-    const goResult = executePolyglotCompiler(
-      {
-        language: "go",
-        code: "package main\nfunc Add(a, b int) int { return a + b }",
-        testCode: "package main\nimport \"testing\"\nfunc TestAdd(t *testing.T) {}",
-        timeoutMs: 3000,
-        memoryLimitMb: 128,
-      },
-      LANGUAGE_RUNTIME_PROFILES.go
-    );
+  describe.skipIf(!hasGoToolchain)(
+    "polyglot Go compiler [toolchain present — running real go test]",
+    () => {
+      beforeAll(() => {
+        // Warm Go standard library build cache so subsequent test runs stay fast
+        executePolyglotCompiler(
+          {
+            language: "go",
+            code: "package main\nfunc Warm(a int) int { return a }",
+            testCode: "package main\nimport \"testing\"\nfunc TestWarm(t *testing.T) { if Warm(1) != 1 { t.Fatal(\"fail\") } }",
+            timeoutMs: 15000,
+            memoryLimitMb: 128,
+          },
+          LANGUAGE_RUNTIME_PROFILES.go
+        );
+      }, 60_000);
 
-    // If 'go' is not on the host, it must return exitCode 127 with COMPILER_NOT_FOUND
-    if (!goResult.success && goResult.exitCode === 127) {
-      expect(goResult.stderr).toContain("COMPILER_NOT_FOUND");
-      expect(goResult.passed).toBe(false);
+      it("executes real Go unit tests accurately", () => {
+        const goPass = executePolyglotCompiler(
+          {
+            language: "go",
+            code: "package main\nfunc Add(a, b int) int { return a + b }",
+            testCode: "package main\nimport \"testing\"\nfunc TestAdd(t *testing.T) { if Add(2, 3) != 5 { t.Fatal(\"fail\") } }",
+            timeoutMs: 15000,
+            memoryLimitMb: 128,
+          },
+          LANGUAGE_RUNTIME_PROFILES.go
+        );
+        expect(goPass.passed).toBe(true);
+        expect(goPass.exitCode).toBe(0);
+      }, 60_000);
     }
-  });
+  );
+
+  describe.skipIf(hasGoToolchain)(
+    "polyglot Go compiler [toolchain absent — asserting COMPILER_NOT_FOUND]",
+    () => {
+      it("fails honestly with COMPILER_NOT_FOUND (exitCode 127)", () => {
+        const goResult = executePolyglotCompiler(
+          {
+            language: "go",
+            code: "package main\nfunc Add(a, b int) int { return a + b }",
+            testCode: "package main\nimport \"testing\"\nfunc TestAdd(t *testing.T) {}",
+            timeoutMs: 3000,
+            memoryLimitMb: 128,
+          },
+          LANGUAGE_RUNTIME_PROFILES.go
+        );
+        expect(goResult.success).toBe(false);
+        expect(goResult.exitCode).toBe(127);
+        expect(goResult.stderr).toContain("COMPILER_NOT_FOUND");
+        expect(goResult.passed).toBe(false);
+      }, 60_000);
+    }
+  );
 
   it("instantiates CodeRunnerClient with typed environment inspection", async () => {
     const client = new CodeRunnerClient({ allowLocalFallback: true });

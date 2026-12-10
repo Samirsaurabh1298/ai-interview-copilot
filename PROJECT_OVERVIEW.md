@@ -268,7 +268,7 @@ pnpm install
 pnpm --filter ./packages/* run build
 pnpm --filter @ai-copilot/api build
 pnpm run typecheck                    # Verifies tsc --noEmit across all 12 workspace projects (12/12 green)
-pnpm test                             # Runs 355 automated Vitest tests across 59 files (12 workspace packages; use --workspace-concurrency=1 on Windows)
+pnpm test                             # Runs automated Vitest tests across workspace packages (use `pnpm -r --workspace-concurrency=1 run test` on Windows)
 pnpm run test:e2e                     # Runs headless end-to-end journey suite (1/1 green)
 pnpm run verify:load -- --self-hosted # Runs 20-candidate concurrent HTTP load & invariant drill
 ```

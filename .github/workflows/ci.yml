@@ -1,0 +1,135 @@
+name: CI Verification & PostgreSQL 16 Integration
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+
+jobs:
+  unit-and-e2e:
+    name: Ubuntu Polyglot Unit & E2E Suite
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22 LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup pnpm 12.16.1
+        uses: pnpm/action-setup@v4
+        with:
+          version: "12.16.1"
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Setup Go 1.23
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+
+      - name: Setup JDK 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Setup GCC 14 (C++20)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++-14
+          sudo update-alternatives --install /usr/bin/g++ g++ /usr/bin/g++-14 100
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build workspace contracts and runner
+        run: |
+          pnpm --filter ./packages/* run build
+          pnpm --filter @ai-copilot/code-runner run build
+
+      - name: Run strict typecheck across workspace
+        run: pnpm run typecheck
+
+      - name: Run full workspace unit & integration tests (no-bail)
+        run: pnpm -r --no-bail run test
+
+      - name: Run end-to-end journey test
+        run: pnpm run test:e2e
+
+  postgres-16-integration:
+    name: PostgreSQL 16 Schema, Locks & Concurrency Suite
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres_ci_password
+          POSTGRES_DB: ai_copilot_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d ai_copilot_ci"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+    env:
+      DATABASE_URL: postgresql://postgres:postgres_ci_password@127.0.0.1:5432/ai_copilot_ci
+      NODE_ENV: test
+      DEFAULT_AI_PROVIDER: mock
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22 LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup pnpm 12.16.1
+        uses: pnpm/action-setup@v4
+        with:
+          version: "12.16.1"
+
+      - name: Setup Python 3.12 & Go 1.23 for flagship execution tests
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Setup Go 1.23
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build workspace packages & API
+        run: |
+          pnpm --filter ./packages/* run build
+          pnpm --filter @ai-copilot/code-runner run build
+          pnpm --filter @ai-copilot/api run build
+
+      - name: Apply Drizzle migrations (0000-0007) and verify snapshot parity
+        run: |
+          pnpm --filter @ai-copilot/api exec drizzle-kit migrate
+          pnpm --filter @ai-copilot/api exec drizzle-kit check
+
+      - name: Run full API integration suite against PostgreSQL 16
+        run: pnpm --filter @ai-copilot/api run test
+
+      - name: Run 20-candidate staging load & invariant drill
+        run: pnpm run verify:load -- --self-hosted

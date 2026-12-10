@@ -177,6 +177,7 @@ function executeGoCompiler(
     encoding: "utf8",
     env: {
       PATH: process.env.PATH || "",
+      ...(process.env.HOME ? { HOME: process.env.HOME } : {}),
       GOPATH: path.join(tmpDir, ".gopath"),
       GOCACHE: path.join(tmpDir, ".gocache"),
       GOPROXY: "off",
@@ -482,6 +483,8 @@ function executeRustCompiler(
     encoding: "utf8",
     env: {
       PATH: process.env.PATH || "",
+      ...(process.env.HOME ? { HOME: process.env.HOME } : {}),
+      ...(process.env.RUSTUP_HOME ? { RUSTUP_HOME: process.env.RUSTUP_HOME } : {}),
       CARGO_HOME: path.join(tmpDir, ".cargo"),
     },
     windowsHide: true,
