@@ -13,7 +13,6 @@ import type {
   OrganizationMember,
   InviteMemberRequest,
   AuthUserContext,
-  CandidateTokenRequest,
   AssessmentTemplate,
   CreateTemplateRequest,
   UpdateTemplateRequest,
@@ -526,30 +525,6 @@ export class ApiClient {
       throw new Error(`Invalid authentication token: ${res.statusText}`);
     }
     return (await res.json()) as { user: AuthUserContext };
-  }
-
-  public static async createCandidateToken(
-    req: CandidateTokenRequest,
-    memberToken: string
-  ): Promise<{ token: string; tokenType: string; expiresInSeconds: number; user: AuthUserContext }> {
-    const res = await fetch(`${API_BASE_URL}/auth/candidate-token`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${memberToken}`,
-      },
-      body: JSON.stringify(req),
-    });
-    if (!res.ok) {
-      const err = (await res.json().catch(() => ({}))) as { message?: string; error?: string };
-      throw new Error(err.message || err.error || "Failed to issue candidate token");
-    }
-    return (await res.json()) as {
-      token: string;
-      tokenType: string;
-      expiresInSeconds: number;
-      user: AuthUserContext;
-    };
   }
 
   public static async createInvitation(

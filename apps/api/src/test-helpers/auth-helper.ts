@@ -155,3 +155,64 @@ export async function ensurePublishedVersionId(
   }
   return versions[0].id;
 }
+
+export async function issueInvitedCandidateSession(
+  app: FastifyInstance,
+  orgId: string,
+  templateId: string,
+  memberToken: string,
+  opts?: {
+    candidateName?: string;
+    candidateEmail?: string;
+    versionId?: string;
+    expiresInDays?: number;
+  }
+): Promise<{
+  sessionId: string;
+  candidateToken: string;
+  versionId: string;
+  invitationId: string;
+  invitationToken: string;
+}> {
+  const versionId =
+    opts?.versionId ?? (await ensurePublishedVersionId(app, orgId, templateId, memberToken));
+  const unique = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
+  const invRes = await app.inject({
+    method: "POST",
+    url: "/api/v1/invitations",
+    headers: { Authorization: `Bearer ${memberToken}` },
+    payload: {
+      organizationId: orgId,
+      templateId,
+      versionId,
+      candidateName: opts?.candidateName ?? "Test Candidate",
+      candidateEmail: opts?.candidateEmail ?? `cand_${unique}@example.com`,
+      expiresInDays: opts?.expiresInDays ?? 7,
+    },
+  });
+  if (invRes.statusCode !== 201) {
+    throw new Error(`Failed to create invitation: ${invRes.statusCode} ${invRes.body}`);
+  }
+  const invitation = JSON.parse(invRes.body) as { id: string; invitationToken: string };
+
+  const acceptRes = await app.inject({
+    method: "POST",
+    url: `/api/v1/invitations/accept/${invitation.invitationToken}`,
+    payload: { agreedToIntegrityPolicy: true },
+  });
+  if (acceptRes.statusCode !== 200) {
+    throw new Error(`Failed to accept invitation: ${acceptRes.statusCode} ${acceptRes.body}`);
+  }
+  const accepted = JSON.parse(acceptRes.body) as {
+    sessionId: string;
+    candidateToken: string;
+  };
+  return {
+    sessionId: accepted.sessionId,
+    candidateToken: accepted.candidateToken,
+    versionId,
+    invitationId: invitation.id,
+    invitationToken: invitation.invitationToken,
+  };
+}

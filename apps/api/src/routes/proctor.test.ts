@@ -2,7 +2,11 @@ import { describe, it, expect, beforeEach } from "vitest";
 import { buildApp } from "../app.js";
 import type { FastifyInstance } from "fastify";
 import type { AppConfig } from "../config.js";
-import { getSeededAcmeAuth } from "../test-helpers/auth-helper.js";
+import {
+  ensurePublishedVersionId,
+  getSeededAcmeAuth,
+  issueInvitedCandidateSession,
+} from "../test-helpers/auth-helper.js";
 
 const testConfig: AppConfig = {
   PORT: 4008,
@@ -22,6 +26,7 @@ describe("Proctor Controls & Incident Handling Routes (Task 15)", () => {
 
   async function createTestSession() {
     const { orgId, token: interviewerToken } = await getSeededAcmeAuth(app, "priya@acme.corp");
+    const { token: ownerToken } = await getSeededAcmeAuth(app, "lead@acme.corp");
 
     const tmplRes = await app.inject({
       method: "GET",
@@ -30,35 +35,20 @@ describe("Proctor Controls & Incident Handling Routes (Task 15)", () => {
     });
     const { templates } = JSON.parse(tmplRes.body);
     const templateId = templates[0]?.id;
+    const versionId = await ensurePublishedVersionId(app, orgId, templateId, ownerToken);
 
-    const sessRes = await app.inject({
-      method: "POST",
-      url: "/api/v1/sessions",
+    const invited = await issueInvitedCandidateSession(app, orgId, templateId, interviewerToken, {
+      candidateName: "Kai Tanaka",
+      candidateEmail: "kai@example.com",
+      versionId,
+    });
+    const sessGetRes = await app.inject({
+      method: "GET",
+      url: `/api/v1/sessions/${invited.sessionId}`,
       headers: { authorization: `Bearer ${interviewerToken}` },
-      payload: {
-        organizationId: orgId,
-        templateId,
-        candidateName: "Kai Tanaka",
-        candidateEmail: "kai@example.com",
-        durationMinutes: 60,
-      },
     });
-    const session = JSON.parse(sessRes.body);
-
-    // Issue candidate token
-    const tokenRes = await app.inject({
-      method: "POST",
-      url: "/api/v1/auth/candidate-token",
-      headers: { Authorization: `Bearer ${interviewerToken}` },
-      payload: {
-        organizationId: orgId,
-        sessionId: session.id,
-        candidateId: "Kai Tanaka",
-        candidateEmail: "kai@example.com",
-        validitySeconds: 3600,
-      },
-    });
-    const { token: candidateToken } = JSON.parse(tokenRes.body);
+    const session = JSON.parse(sessGetRes.body);
+    const candidateToken = invited.candidateToken;
 
     return { orgId, templateId, session, candidateToken, interviewerToken };
   }

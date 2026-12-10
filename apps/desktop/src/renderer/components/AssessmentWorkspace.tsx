@@ -686,35 +686,39 @@ export const AssessmentWorkspace: React.FC<AssessmentWorkspaceProps> = ({
           // Demo token route may be disabled in non-dev environments
         }
 
-        const session = await ApiClient.createSession(
+        if (!memberToken) {
+          return;
+        }
+
+        const versionsRes = await ApiClient.getTemplateVersions(orgId, template.id, memberToken);
+        let versionId = versionsRes.versions?.[0]?.id;
+        if (!versionId) {
+          const published = await ApiClient.publishVersion(
+            {
+              organizationId: orgId,
+              templateId: template.id,
+              versionType: "patch",
+              changelogNotes: "Standalone workspace demo version",
+            },
+            memberToken
+          );
+          versionId = published.id;
+        }
+
+        const invitation = await ApiClient.createInvitation(
           {
             organizationId: orgId,
             templateId: template.id,
+            versionId,
             candidateEmail: "candidate@demo.acme",
             candidateName: "Alex Mercer",
-            durationMinutes: template.attemptDurationMinutes ?? template.durationMinutes ?? 60,
+            expiresInDays: 7,
           },
           memberToken
         );
-
-        let issuedCandToken: string | undefined;
-        if (memberToken) {
-          try {
-            const candAuth = await ApiClient.createCandidateToken(
-              {
-                organizationId: orgId,
-                sessionId: session.id,
-                candidateId: "Alex Mercer",
-                candidateEmail: "candidate@demo.acme",
-                validitySeconds: (session.durationMinutes ?? 60) * 60,
-              },
-              memberToken
-            );
-            issuedCandToken = candAuth.token;
-          } catch {
-            // Ignored
-          }
-        }
+        const accepted = await ApiClient.acceptInvitation(invitation.invitationToken);
+        const issuedSessionId = accepted.sessionId;
+        const issuedCandToken = accepted.candidateToken;
 
         if (!isMounted) return;
 
@@ -726,9 +730,9 @@ export const AssessmentWorkspace: React.FC<AssessmentWorkspaceProps> = ({
           if (preferredIdx >= 0) {
             setActiveTaskIndex(preferredIdx);
             const preferredTask = template.tasks[preferredIdx];
-            if (preferredTask && session.id && issuedCandToken) {
+            if (preferredTask && issuedSessionId && issuedCandToken) {
               void ApiClient.setActiveTask(
-                session.id,
+                issuedSessionId,
                 preferredTask.id,
                 issuedCandToken
               ).catch(() => {});
@@ -768,11 +772,11 @@ export const AssessmentWorkspace: React.FC<AssessmentWorkspaceProps> = ({
           }
         }
 
-        setSessionId(session.id);
+        setSessionId(issuedSessionId);
         if (issuedCandToken) {
           setDevCandidateToken(issuedCandToken);
         } else {
-          telemetryRef.current?.updateSession(session.id);
+          telemetryRef.current?.updateSession(issuedSessionId);
         }
       } catch (err) {
         console.warn("Dev session bootstrap skipped:", err);

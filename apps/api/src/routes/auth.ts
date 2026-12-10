@@ -1,7 +1,6 @@
 import type { FastifyPluginAsync } from "fastify";
 import {
   MemberLoginRequestSchema,
-  CandidateTokenRequestSchema,
   RequestMagicLinkRequestSchema,
   VerifyMagicLinkRequestSchema,
 } from "@ai-copilot/contracts";
@@ -146,29 +145,7 @@ export const authRoutes: FastifyPluginAsync<{
     });
   }
 
-  // 4. Candidate Ephemeral Token Issuance (Admin/Interviewer permission required)
-  fastify.post(
-    "/candidate-token",
-    { preHandler: [authService.requireRole(["owner", "admin", "interviewer"])] },
-    async (request, reply) => {
-      const parse = CandidateTokenRequestSchema.safeParse(request.body);
-      if (!parse.success) {
-        return reply.status(400).send({
-          error: "VALIDATION_FAILED",
-          issues: parse.error.issues,
-        });
-      }
-
-      const auth = (request as any).auth;
-      // Tenant boundary guard: Interviewer cannot issue tokens for a different organization
-      authService.assertTenantAccess(auth, parse.data.organizationId);
-
-      const tokenResponse = authService.createCandidateToken(parse.data);
-      return reply.status(201).send(tokenResponse);
-    }
-  );
-
-  // 5. Current Authenticated Identity Profile
+  // 4. Current Authenticated Identity Profile
   fastify.get(
     "/me",
     { preHandler: [authService.requireAuth()] },

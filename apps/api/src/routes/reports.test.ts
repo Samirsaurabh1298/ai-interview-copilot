@@ -1,7 +1,10 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { buildApp } from "../app.js";
-import { getProvisioningHeaders } from "../test-helpers/auth-helper.js";
+import {
+  getProvisioningHeaders,
+  issueInvitedCandidateSession,
+} from "../test-helpers/auth-helper.js";
 import type {
   Organization,
   AssessmentSession,
@@ -108,34 +111,18 @@ describe("Evidence-Linked Hiring Decision Reports Routes (Task 17)", () => {
     });
     testTemplate = templateRes.json();
 
-    // 5. Create Session
-    const sessionRes = await app.inject({
-      method: "POST",
-      url: "/api/v1/sessions",
-      headers: { authorization: `Bearer ${adminToken}` },
-      payload: {
-        templateId: testTemplate.id,
-        organizationId: testOrg.id,
-        candidateName: "Alex Mercer",
-        candidateEmail: "alex@mercer.dev",
-      },
+    // 5. Invite and start Candidate Session via invitation gateway
+    const invited = await issueInvitedCandidateSession(app, testOrg.id, testTemplate.id, adminToken, {
+      candidateName: "Alex Mercer",
+      candidateEmail: "alex@mercer.dev",
     });
-    testSession = sessionRes.json();
-
-    // 6. Generate Candidate Token
-    const candTokenRes = await app.inject({
-      method: "POST",
-      url: "/api/v1/auth/candidate-token",
+    const sessionGetRes = await app.inject({
+      method: "GET",
+      url: `/api/v1/sessions/${invited.sessionId}`,
       headers: { authorization: `Bearer ${adminToken}` },
-      payload: {
-        organizationId: testOrg.id,
-        sessionId: testSession.id,
-        candidateId: "Alex Mercer",
-        candidateEmail: "alex@mercer.dev",
-        validitySeconds: 3600,
-      },
     });
-    const candidateToken = candTokenRes.json().token;
+    testSession = sessionGetRes.json();
+    const candidateToken = invited.candidateToken;
 
     // 7. Submit Final Solution for Session
     await app.inject({

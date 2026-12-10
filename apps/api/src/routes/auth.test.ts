@@ -164,7 +164,7 @@ describe("Authentication & RBAC Integration Tests", () => {
     });
     const { token: reviewerToken } = JSON.parse(reviewerTokenRes.body);
 
-    // 2. Admin CAN issue candidate token (201)
+    // 2. Legacy impersonation endpoint POST /api/v1/auth/candidate-token is removed (I-2 -> 404)
     const adminCandidateRes = await app.inject({
       method: "POST",
       url: "/api/v1/auth/candidate-token",
@@ -176,12 +176,8 @@ describe("Authentication & RBAC Integration Tests", () => {
         candidateEmail: "candidate101@example.com",
       },
     });
-    expect(adminCandidateRes.statusCode).toBe(201);
-    const candidateAuth = JSON.parse(adminCandidateRes.body);
-    expect(candidateAuth.user.role).toBe("candidate");
-    expect(candidateAuth.user.sessionId).toBe("sess_cand_101");
+    expect(adminCandidateRes.statusCode).toBe(404);
 
-    // 3. Reviewer CANNOT issue candidate token (403 Forbidden)
     const reviewerCandidateRes = await app.inject({
       method: "POST",
       url: "/api/v1/auth/candidate-token",
@@ -192,9 +188,7 @@ describe("Authentication & RBAC Integration Tests", () => {
         candidateId: "cand_102",
       },
     });
-    expect(reviewerCandidateRes.statusCode).toBe(403);
-    const errBody = JSON.parse(reviewerCandidateRes.body);
-    expect(errBody.error).toBe("FORBIDDEN");
+    expect(reviewerCandidateRes.statusCode).toBe(404);
   });
 
   it("enforces tenant boundary isolation: prevents issuing candidate tokens for another org", async () => {

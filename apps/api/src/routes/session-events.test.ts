@@ -2,7 +2,11 @@ import { describe, it, expect, beforeEach } from "vitest";
 import { buildApp } from "../app.js";
 import type { FastifyInstance } from "fastify";
 import type { AppConfig } from "../config.js";
-import { getSeededAcmeAuth } from "../test-helpers/auth-helper.js";
+import {
+  ensurePublishedVersionId,
+  getSeededAcmeAuth,
+  issueInvitedCandidateSession,
+} from "../test-helpers/auth-helper.js";
 
 const testConfig: AppConfig = {
   PORT: 4006,
@@ -22,6 +26,7 @@ describe("Session Event & Evidence Collection Routes (Task 13)", () => {
 
   async function createTestSession() {
     const { orgId, token: interviewerToken } = await getSeededAcmeAuth(app, "priya@acme.corp");
+    const { token: ownerToken } = await getSeededAcmeAuth(app, "lead@acme.corp");
 
     const tmplRes = await app.inject({
       method: "GET",
@@ -31,40 +36,26 @@ describe("Session Event & Evidence Collection Routes (Task 13)", () => {
     const { templates } = JSON.parse(tmplRes.body);
     const templateId = templates[0]?.id;
     expect(templateId).toBeDefined();
+    const versionId = await ensurePublishedVersionId(app, orgId, templateId, ownerToken);
 
-    // 2. Create session
-    const sessRes = await app.inject({
-      method: "POST",
-      url: "/api/v1/sessions",
+    // 2. Provision candidate session via invitation acceptance
+    const invited = await issueInvitedCandidateSession(app, orgId, templateId, interviewerToken, {
+      candidateName: "Alex Mercer",
+      candidateEmail: "alex@example.com",
+      versionId,
+    });
+    const sessGetRes = await app.inject({
+      method: "GET",
+      url: `/api/v1/sessions/${invited.sessionId}`,
       headers: { authorization: `Bearer ${interviewerToken}` },
-      payload: {
-        organizationId: orgId,
-        templateId,
-        candidateName: "Alex Mercer",
-        candidateEmail: "alex@example.com",
-        durationMinutes: 60,
-      },
     });
-    const session = JSON.parse(sessRes.body);
-
-    const tokenRes = await app.inject({
-      method: "POST",
-      url: "/api/v1/auth/candidate-token",
-      headers: { Authorization: `Bearer ${interviewerToken}` },
-      payload: {
-        organizationId: orgId,
-        sessionId: session.id,
-        candidateId: "Alex Mercer",
-        candidateEmail: "alex@example.com",
-        validitySeconds: 3600,
-      },
-    });
-    const { token: candidateToken } = JSON.parse(tokenRes.body);
+    const session = JSON.parse(sessGetRes.body);
+    const candidateToken = invited.candidateToken;
 
     // 4. Issue reviewer auth token
     const { token: reviewerToken } = await getSeededAcmeAuth(app, "marcus@acme.corp");
 
-    return { orgId, templateId, session, candidateToken, reviewerToken, interviewerToken };
+    return { orgId, templateId, versionId, session, candidateToken, reviewerToken, interviewerToken };
   }
 
   it("ingests an append-only batch of candidate telemetry events with monotonic sequence numbers", async () => {
@@ -175,34 +166,21 @@ describe("Session Event & Evidence Collection Routes (Task 13)", () => {
   });
 
   it("prohibits candidate from posting events to another candidate's session (anti-IDOR)", async () => {
-    const { orgId, templateId, session: victimSession, interviewerToken } = await createTestSession();
+    const { orgId, templateId, versionId, session: victimSession, interviewerToken } = await createTestSession();
 
-    // Create a second session (attacker)
-    const attackerRes = await app.inject({
-      method: "POST",
-      url: "/api/v1/sessions",
-      headers: { Authorization: `Bearer ${interviewerToken}` },
-      payload: {
-        organizationId: orgId,
-        templateId,
+    // Create a second session (attacker) via invitation flow
+    const attackerInvited = await issueInvitedCandidateSession(
+      app,
+      orgId,
+      templateId,
+      interviewerToken,
+      {
         candidateName: "Attacker Candidate",
         candidateEmail: "attacker@example.com",
-      },
-    });
-    const attackerSession = JSON.parse(attackerRes.body);
-
-    const tokenRes = await app.inject({
-      method: "POST",
-      url: "/api/v1/auth/candidate-token",
-      headers: { Authorization: `Bearer ${interviewerToken}` },
-      payload: {
-        organizationId: orgId,
-        sessionId: attackerSession.id,
-        candidateId: "Attacker",
-        validitySeconds: 3600,
-      },
-    });
-    const { token: attackerToken } = JSON.parse(tokenRes.body);
+        versionId,
+      }
+    );
+    const attackerToken = attackerInvited.candidateToken;
 
     // Attacker attempts to post events to victimSession.id
     const attackRes = await app.inject({
