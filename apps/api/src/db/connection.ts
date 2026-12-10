@@ -450,6 +450,7 @@ async function ensureSchema(db: AppDatabase): Promise<void> {
       candidate_name VARCHAR(100) NOT NULL,
       policy_version_id VARCHAR(128) NOT NULL,
       disclosed_ai_mode VARCHAR(40) NOT NULL,
+      disclosed_ai_modes JSONB,
       employer_human_review_notice TEXT NOT NULL,
       employer_notice_hash CHAR(64) NOT NULL,
       receipt_signature CHAR(64) NOT NULL,
@@ -457,6 +458,7 @@ async function ensureSchema(db: AppDatabase): Promise<void> {
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
 
+    ALTER TABLE disclosure_receipts ADD COLUMN IF NOT EXISTS disclosed_ai_modes JSONB;
     CREATE INDEX IF NOT EXISTS idx_disclosure_receipts_org ON disclosure_receipts (organization_id);
     CREATE INDEX IF NOT EXISTS idx_disclosure_receipts_invitation ON disclosure_receipts (invitation_id);
     CREATE INDEX IF NOT EXISTS idx_disclosure_receipts_session ON disclosure_receipts (session_id);
@@ -542,6 +544,7 @@ export async function verifyProductionSchema(db: AppDatabase): Promise<void> {
     ["assessment_sessions", "accommodation_multiplier"],
     ["assessment_sessions", "accommodation_applied"],
     ["assessment_sessions", "disclosure_receipt_id"],
+    ["disclosure_receipts", "disclosed_ai_modes"],
   ];
 
   const colsResult = await db.execute(

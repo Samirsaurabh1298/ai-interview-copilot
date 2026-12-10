@@ -2,6 +2,7 @@ import { desc, eq } from "drizzle-orm";
 import { getDb, type AppDatabase } from "../db/connection.js";
 import { disclosureReceipts, retentionPurgeLogs } from "../db/schema.js";
 import type {
+  DisclosedAiSectionMode,
   DisclosureReceipt,
   RetentionPurgeLog,
   TaskAIPolicyMode,
@@ -21,6 +22,7 @@ export class ComplianceRepository {
       candidateName: receipt.candidateName,
       policyVersionId: receipt.policyVersionId,
       disclosedAiMode: receipt.disclosedAiMode,
+      disclosedAiModes: receipt.disclosedAiModes ?? null,
       employerHumanReviewNotice: receipt.employerHumanReviewNotice,
       employerNoticeHash: receipt.employerNoticeHash,
       receiptSignature: receipt.receiptSignature,
@@ -121,6 +123,9 @@ export class ComplianceRepository {
       candidateName: row.candidateName,
       policyVersionId: row.policyVersionId,
       disclosedAiMode: row.disclosedAiMode as TaskAIPolicyMode,
+      ...(row.disclosedAiModes
+        ? { disclosedAiModes: row.disclosedAiModes as DisclosedAiSectionMode[] }
+        : {}),
       employerHumanReviewNotice: row.employerHumanReviewNotice,
       employerNoticeHash: row.employerNoticeHash,
       receiptSignature: row.receiptSignature,

@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import type {
   CandidateInvitation,
   CreateInvitationRequest,
+  DisclosedAiSectionMode,
   DisclosureReceipt,
   TaskAIPolicyMode,
   VerifyInvitationResponse,
@@ -16,6 +17,46 @@ import type { AssessmentVersioningService } from "./versioning.js";
 import { InvitationRepository } from "../repositories/invitation.repo.js";
 import { ComplianceRepository } from "../repositories/compliance.repo.js";
 import type { EmailDeliveryService } from "./email.js";
+
+function extractDisclosedAiModes(snapshot: {
+  title: string;
+  tasks?:
+    | Array<{
+        id: string;
+        title: string;
+        aiPolicy?:
+          | {
+              mode?: string | undefined;
+              candidateDisclosure?: string | undefined;
+              disclosureNotice?: string | undefined;
+            }
+          | undefined;
+      }>
+    | undefined;
+}): DisclosedAiSectionMode[] {
+  if (!snapshot.tasks || snapshot.tasks.length === 0) {
+    return [
+      {
+        taskId: "default",
+        title: snapshot.title,
+        mode: "full_copilot",
+        candidateDisclosure: "Company-managed AI copilot active.",
+      },
+    ];
+  }
+  return snapshot.tasks.map((t) => {
+    const mode = (t.aiPolicy?.mode ?? "full_copilot") as TaskAIPolicyMode;
+    return {
+      taskId: t.id,
+      title: t.title,
+      mode,
+      candidateDisclosure:
+        t.aiPolicy?.candidateDisclosure ??
+        t.aiPolicy?.disclosureNotice ??
+        `AI Policy Mode: ${mode}`,
+    };
+  });
+}
 
 export class InvitationNotFoundError extends Error {
   constructor(message = "Candidate invitation not found") {
@@ -263,9 +304,8 @@ export class CandidateInvitationService {
     }
 
     const tasks = (snapshot.tasks && snapshot.tasks.length > 0 ? snapshot.tasks : []).map(scrubTaskForCandidate);
-    const disclosedAiMode: TaskAIPolicyMode =
-      (snapshot.tasks?.find((t) => t.aiPolicy?.mode)?.aiPolicy?.mode as TaskAIPolicyMode | undefined) ??
-      "full_copilot";
+    const disclosedAiModes = extractDisclosedAiModes(snapshot);
+    const disclosedAiMode: TaskAIPolicyMode = disclosedAiModes[0]?.mode ?? "full_copilot";
     const policyVersionId = invitation.versionId
       ? `${invitation.templateId}:${invitation.versionId}`
       : `${invitation.templateId}:v1`;
@@ -287,6 +327,7 @@ export class CandidateInvitationService {
       toolPolicy: snapshot.toolPolicy,
       organizationName: org.name,
       disclosedAiMode,
+      disclosedAiModes,
       policyVersionId,
       employerHumanReviewNotice,
     };
@@ -344,9 +385,9 @@ export class CandidateInvitationService {
     const durationMinutes = Math.round(baseDurationMinutes * multiplier);
     const now = new Date();
 
-    const disclosedAiMode: TaskAIPolicyMode =
-      (template.tasks?.find((t) => t.aiPolicy?.mode)?.aiPolicy?.mode as TaskAIPolicyMode | undefined) ??
-      "full_copilot";
+    const disclosedAiModes = extractDisclosedAiModes(template);
+    const disclosedAiMode: TaskAIPolicyMode = disclosedAiModes[0]?.mode ?? "full_copilot";
+    const serializedModes = JSON.stringify(disclosedAiModes);
     const policyVersionId = invitation.versionId
       ? `${invitation.templateId}:${invitation.versionId}`
       : `${invitation.templateId}:v1`;
@@ -379,13 +420,13 @@ export class CandidateInvitationService {
 
       const employerNoticeHash = crypto
         .createHash("sha256")
-        .update(`${invitation.organizationId}|${policyVersionId}|${disclosedAiMode}|${employerHumanReviewNotice}`)
+        .update(`${invitation.organizationId}|${policyVersionId}|${serializedModes}|${employerHumanReviewNotice}`)
         .digest("hex");
       const consentedAt = now;
       const receiptSignature = crypto
         .createHmac("sha256", this.signingSecret)
         .update(
-          `${receiptId}|${invitation.id}|${sessionId}|${invitation.candidateEmail}|${policyVersionId}|${disclosedAiMode}|${employerNoticeHash}|${consentedAt.toISOString()}`
+          `${receiptId}|${invitation.id}|${sessionId}|${invitation.candidateEmail}|${policyVersionId}|${serializedModes}|${employerNoticeHash}|${consentedAt.toISOString()}`
         )
         .digest("hex");
 
@@ -398,6 +439,7 @@ export class CandidateInvitationService {
         candidateName: invitation.candidateName,
         policyVersionId,
         disclosedAiMode,
+        disclosedAiModes,
         employerHumanReviewNotice,
         employerNoticeHash,
         receiptSignature,

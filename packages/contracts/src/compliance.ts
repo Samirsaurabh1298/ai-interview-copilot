@@ -30,6 +30,14 @@ export type UpdateRetentionPolicyRequest = z.infer<typeof UpdateRetentionPolicyR
 // Cryptographic AI Disclosure Receipt (EU AI Act Art. 50)
 // ==============================================================================
 
+export const DisclosedAiSectionModeSchema = z.object({
+  taskId: z.string(),
+  title: z.string(),
+  mode: TaskAIPolicyModeSchema,
+  candidateDisclosure: z.string(),
+});
+export type DisclosedAiSectionMode = z.infer<typeof DisclosedAiSectionModeSchema>;
+
 export const DisclosureReceiptSchema = z.object({
   id: z.string(),
   organizationId: z.string(),
@@ -39,6 +47,7 @@ export const DisclosureReceiptSchema = z.object({
   candidateName: z.string(),
   policyVersionId: z.string(),
   disclosedAiMode: TaskAIPolicyModeSchema,
+  disclosedAiModes: z.array(DisclosedAiSectionModeSchema).optional(),
   employerHumanReviewNotice: z.string(),
   employerNoticeHash: z.string(),
   receiptSignature: z.string(),

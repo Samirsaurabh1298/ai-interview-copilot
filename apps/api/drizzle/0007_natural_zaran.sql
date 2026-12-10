@@ -1,0 +1,1 @@
+ALTER TABLE "disclosure_receipts" ADD COLUMN "disclosed_ai_modes" jsonb;

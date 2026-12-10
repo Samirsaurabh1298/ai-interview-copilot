@@ -188,6 +188,45 @@ export const CandidateOnboarding: React.FC<CandidateOnboardingProps> = ({
           </div>
         </div>
 
+        {/* Per-Section AI Policy Disclosure (EU AI Act Art. 50) */}
+        {(details?.disclosedAiModes && details.disclosedAiModes.length > 0) ||
+        (details?.tasks && details.tasks.length > 0) ? (
+          <div className="rounded-2xl border border-indigo-200 dark:border-indigo-900/50 bg-white dark:bg-[#0d131f] p-6 space-y-3 shadow-xs text-xs">
+            <h3 className="font-bold text-slate-900 dark:text-white uppercase tracking-wider text-[11px]">
+              Per-Section AI Access Policy Disclosure
+            </h3>
+            <ul className="space-y-2">
+              {(details.disclosedAiModes && details.disclosedAiModes.length > 0
+                ? details.disclosedAiModes
+                : (details.tasks || []).map((t) => ({
+                    taskId: t.id,
+                    title: t.title,
+                    mode: t.aiPolicy?.mode ?? "full_copilot",
+                    candidateDisclosure:
+                      t.aiPolicy?.candidateDisclosure ??
+                      t.aiPolicy?.disclosureNotice ??
+                      `AI Policy Mode: ${t.aiPolicy?.mode ?? "full_copilot"}`,
+                  }))
+              ).map((sec) => (
+                <li
+                  key={sec.taskId}
+                  className="p-3 rounded-xl border border-slate-100 dark:border-gray-800 bg-slate-50 dark:bg-gray-900/40 flex flex-col gap-1"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-slate-900 dark:text-white">{sec.title}</span>
+                    <span className="px-2 py-0.5 rounded-full text-[11px] font-mono font-semibold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
+                      {sec.mode}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-600 dark:text-gray-300">
+                    {sec.candidateDisclosure}
+                  </p>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+
         {/* Rules of Engagement */}
         <div className="rounded-2xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-[#0d131f] p-6 space-y-3 shadow-xs text-xs">
           <h3 className="font-bold text-slate-900 dark:text-white uppercase tracking-wider text-[11px]">

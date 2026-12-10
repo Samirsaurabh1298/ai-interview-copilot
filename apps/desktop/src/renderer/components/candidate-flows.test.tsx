@@ -199,6 +199,41 @@ describe("Critical Candidate Flows Smoke & Integration Suite", () => {
     });
   });
 
+  it("Flow 1c: CandidateOnboarding lists every section's disclosed AI mode before consent (I-6)", async () => {
+    vi.spyOn(ApiClient, "verifyInvitation").mockResolvedValue({
+      ...makeInvitationVerifyPayload(),
+      disclosedAiModes: [
+        {
+          taskId: "sec_1",
+          title: "Section 1: Architecture Round",
+          mode: "prohibited",
+          candidateDisclosure: "No AI allowed during conceptual design.",
+        },
+        {
+          taskId: "sec_2",
+          title: "Section 2: Multi-File Debug",
+          mode: "flawed_junior",
+          candidateDisclosure: "Flawed Junior AI active: verify every suggestion.",
+        },
+      ],
+    });
+
+    render(
+      <CandidateOnboarding
+        invitationToken={"a".repeat(64)}
+        onAssessmentStarted={vi.fn()}
+        onCancel={vi.fn()}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Section 1: Architecture Round")).toBeInTheDocument();
+    });
+    expect(screen.getByText("prohibited")).toBeInTheDocument();
+    expect(screen.getByText("Section 2: Multi-File Debug")).toBeInTheDocument();
+    expect(screen.getByText("flawed_junior")).toBeInTheDocument();
+  });
+
   it("Flow 1b: CandidateOnboarding renders error fallback cleanly when invitation is invalid", async () => {
     vi.spyOn(ApiClient, "verifyInvitation").mockRejectedValue(
       new Error("Invitation token expired or revoked")

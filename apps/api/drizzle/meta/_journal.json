@@ -50,6 +50,13 @@
       "when": 1796022040164,
       "tag": "0006_cuddly_tusk",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1796888228870,
+      "tag": "0007_natural_zaran",
+      "breakpoints": true
     }
   ]
 }

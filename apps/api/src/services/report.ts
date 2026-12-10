@@ -39,7 +39,7 @@ export class ReportService {
     private orgService?: OrganizationService,
     private jwtSecret = "enterprise-secret-key-super-secure-change-in-prod-32bytes",
     private complianceRepo?: ComplianceRepository
-  ) {}
+  ) { }
 
   public setVersioningService(service: AssessmentVersioningService): void {
     this.versioningService = service;
@@ -104,7 +104,7 @@ export class ReportService {
         testExecutionLog: {
           status:
             (session.workspaceSnapshot.lastTestPassedCount ?? 0) ===
-            (session.workspaceSnapshot.lastTestTotalCount ?? 1)
+              (session.workspaceSnapshot.lastTestTotalCount ?? 1)
               ? "SUCCESS"
               : "FAILURE",
           success: (session.workspaceSnapshot.lastTestPassedCount ?? 0) > 0,
@@ -494,15 +494,15 @@ export class ReportService {
           <p class="dim-rationale"><strong>Consensus Rationale:</strong> ${d.consensusRationale}</p>
           <div class="evidence-list">
             ${d.evidenceCitations
-              .map(
-                (ev) => `
+            .map(
+              (ev) => `
               <div class="evidence-item sig-${ev.significance}">
                 <span class="ev-badge">${ev.type.replace("_", " ").toUpperCase()}</span>
                 <span class="ev-title"><strong>${ev.title}:</strong> ${ev.citation}</span>
               </div>
             `
-              )
-              .join("")}
+            )
+            .join("")}
           </div>
         </div>
       `
@@ -515,21 +515,20 @@ export class ReportService {
 
     const defenseSection =
       (report.defenseResponses && report.defenseResponses.length > 0) ||
-      (report.defensePrompts && report.defensePrompts.length > 0)
+        (report.defensePrompts && report.defensePrompts.length > 0)
         ? `
     <div class="section-title">Diff-Anchored Post-Fix Comprehension Defense</div>
     <div style="display: grid; gap: 12px;">
-      ${
-        report.defenseResponses && report.defenseResponses.length > 0
+      ${report.defenseResponses && report.defenseResponses.length > 0
           ? report.defenseResponses
-              .map((dr, idx) => {
-                const matchedPrompt = defensePromptById.get(dr.questionId);
-                const snippet = dr.anchorSnippet ?? matchedPrompt?.anchorSnippet ?? "";
-                const target = dr.targetFile ?? matchedPrompt?.anchorFile ?? "";
-                const genBadge = matchedPrompt?.generatedBy
-                  ? `<span class="ev-badge">${escapeHtml(matchedPrompt.generatedBy)}</span>`
-                  : "";
-                return `
+            .map((dr, idx) => {
+              const matchedPrompt = defensePromptById.get(dr.questionId);
+              const snippet = dr.anchorSnippet ?? matchedPrompt?.anchorSnippet ?? "";
+              const target = dr.targetFile ?? matchedPrompt?.anchorFile ?? "";
+              const genBadge = matchedPrompt?.generatedBy
+                ? `<span class="ev-badge">${escapeHtml(matchedPrompt.generatedBy)}</span>`
+                : "";
+              return `
                   <div class="dimension-card">
                     <div class="dim-header">
                       <div>
@@ -544,11 +543,11 @@ export class ReportService {
                     <p class="dim-rationale" style="margin:0;"><strong>Candidate Defense:</strong> ${escapeHtml(dr.answer)}</p>
                   </div>
                 `;
-              })
-              .join("")
+            })
+            .join("")
           : (report.defensePrompts ?? [])
-              .map(
-                (dp, idx) => `
+            .map(
+              (dp, idx) => `
                   <div class="dimension-card">
                     <div class="dim-header">
                       <span class="dim-name">Q${idx + 1}: ${escapeHtml(dp.question)}</span>
@@ -558,12 +557,22 @@ export class ReportService {
                     <p class="dim-rationale" style="margin:0;color:var(--muted);">No candidate response recorded.</p>
                   </div>
                 `
-              )
-              .join("")
-      }
+            )
+            .join("")
+        }
     </div>
     `
         : "";
+
+    const disclosureModesHtml =
+      report.disclosureReceipt?.disclosedAiModes && report.disclosureReceipt.disclosedAiModes.length > 0
+        ? report.disclosureReceipt.disclosedAiModes
+            .map(
+              (m) =>
+                `<li style="margin:3px 0;"><strong>${escapeHtml(m.title)}</strong> <span class="ev-badge">${escapeHtml(m.mode)}</span> &mdash; ${escapeHtml(m.candidateDisclosure)}</li>`
+            )
+            .join("")
+        : `<li><span class="ev-badge">${escapeHtml(report.disclosureReceipt?.disclosedAiMode ?? "full_copilot")}</span></li>`;
 
     const disclosureSection = report.disclosureReceipt
       ? `
@@ -572,8 +581,12 @@ export class ReportService {
       <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px;font-size:12.5px;">
         <div><strong>Receipt ID:</strong> <span class="mono">${escapeHtml(report.disclosureReceipt.id)}</span></div>
         <div><strong>Consented At:</strong> ${new Date(report.disclosureReceipt.consentedAt).toUTCString()}</div>
-        <div><strong>Disclosed AI Policy Mode:</strong> <span class="ev-badge">${escapeHtml(report.disclosureReceipt.disclosedAiMode)}</span></div>
+        <div><strong>Primary AI Mode (Legacy):</strong> <span class="ev-badge">${escapeHtml(report.disclosureReceipt.disclosedAiMode)}</span></div>
         <div><strong>Policy Version:</strong> <span class="mono">${escapeHtml(report.disclosureReceipt.policyVersionId)}</span></div>
+      </div>
+      <div style="margin:8px 0 6px 0;font-size:12px;">
+        <strong>Per-Section Disclosed AI Modes:</strong>
+        <ul style="margin:4px 0 0 18px;padding:0;">${disclosureModesHtml}</ul>
       </div>
       <p style="margin:8px 0 6px 0;font-size:12.5px;color:#334155;">${escapeHtml(report.disclosureReceipt.employerHumanReviewNotice)}</p>
       <div style="font-size:11px;color:#475569;">
@@ -586,8 +599,8 @@ export class ReportService {
 
     const signoffs = report.committeeSignoffs.length > 0
       ? report.committeeSignoffs
-          .map(
-            (s) => `
+        .map(
+          (s) => `
           <div class="signoff-card">
             <div class="signoff-name">${s.reviewerName}</div>
             <div class="signoff-email">${s.reviewerEmail}</div>
@@ -595,8 +608,8 @@ export class ReportService {
             <div class="signoff-date">Signed on ${new Date(s.submittedAt).toLocaleDateString()}</div>
           </div>
         `
-          )
-          .join("")
+        )
+        .join("")
       : `<p class="muted">No human reviewer committee sign-offs submitted yet. Automated advisory baseline rendered.</p>`;
 
     return `<!DOCTYPE html>

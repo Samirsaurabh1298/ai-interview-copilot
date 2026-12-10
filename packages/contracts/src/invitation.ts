@@ -2,7 +2,11 @@ import { z } from "zod";
 import { ChallengeDifficultySchema } from "./template.js";
 import { ToolPolicySchema } from "./assessment.js";
 import { AssessmentTaskSchema, TaskAIPolicyModeSchema } from "./task.js";
-import { AccommodationMultiplierSchema, DisclosureReceiptSchema } from "./compliance.js";
+import {
+  AccommodationMultiplierSchema,
+  DisclosedAiSectionModeSchema,
+  DisclosureReceiptSchema,
+} from "./compliance.js";
 
 export const InvitationStatusSchema = z.enum([
   "pending",
@@ -59,6 +63,7 @@ export const VerifyInvitationResponseSchema = z.object({
   toolPolicy: ToolPolicySchema,
   organizationName: z.string(),
   disclosedAiMode: TaskAIPolicyModeSchema.optional(),
+  disclosedAiModes: z.array(DisclosedAiSectionModeSchema).optional(),
   policyVersionId: z.string().optional(),
   employerHumanReviewNotice: z.string().optional(),
 });

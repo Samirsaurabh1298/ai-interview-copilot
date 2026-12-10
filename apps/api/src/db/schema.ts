@@ -499,6 +499,9 @@ export const disclosureReceipts = pgTable(
     candidateName: varchar("candidate_name", { length: 100 }).notNull(),
     policyVersionId: varchar("policy_version_id", { length: 128 }).notNull(),
     disclosedAiMode: varchar("disclosed_ai_mode", { length: 40 }).notNull(),
+    disclosedAiModes: jsonb("disclosed_ai_modes").$type<
+      Array<{ taskId: string; title: string; mode: string; candidateDisclosure: string }>
+    >(),
     employerHumanReviewNotice: text("employer_human_review_notice").notNull(),
     employerNoticeHash: char("employer_notice_hash", { length: 64 }).notNull(),
     receiptSignature: char("receipt_signature", { length: 64 }).notNull(),
