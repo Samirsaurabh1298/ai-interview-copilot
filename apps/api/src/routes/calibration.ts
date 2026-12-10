@@ -116,12 +116,24 @@ export const calibrationRoutes: FastifyPluginAsync<{
     }
   });
 
-  // 4. Generate AI Draft Baseline Scorecard (Reference Anchor for Reviewers)
+  // 4. Advisory AI Draft Baseline Scorecard (Unlocked ONLY AFTER reviewer submits independent score)
   fastify.get("/:sessionId/scorecard/ai-draft", async (request, reply) => {
     const { sessionId } = request.params as { sessionId: string };
 
     try {
-      authorizeEvaluator(request as { auth?: AuthUserContext }, sessionId);
+      const auth = authorizeEvaluator(request as { auth?: AuthUserContext }, sessionId);
+      const hasSubmitted = await calibrationService.hasReviewerSubmittedEvaluation(
+        sessionId,
+        auth.userId
+      );
+      if (!hasSubmitted) {
+        return reply.status(409).send({
+          error: "SUBMIT_OWN_EVALUATION_FIRST",
+          message:
+            "Submit your own independent rubric evaluation before viewing the advisory AI draft scorecard.",
+        });
+      }
+      calibrationService.recordAiDraftViewed(sessionId, auth.userId);
       const draftScorecard = await calibrationService.generateAiDraftScorecard(sessionId);
       return reply.status(200).send(draftScorecard);
     } catch (err: unknown) {

@@ -30,6 +30,7 @@ export const RUBRIC_DIMENSION_WEIGHTS: Record<RubricDimensionId, { name: string;
 export class CalibrationService {
   private evaluations = new Map<string, ReviewerEvaluation>(); // key: id
   private sessionIndex = new Map<string, Set<string>>(); // key: sessionId -> Set of evalIds
+  private aiDraftViewedAtByKey = new Map<string, Date>(); // key: `${sessionId}:${reviewerId}`
   private aiEvaluator = new AssessmentEvaluator();
   private repo: CalibrationRepository;
 
@@ -359,5 +360,28 @@ export class CalibrationService {
       }
     }
     return null;
+  }
+
+  public async hasReviewerSubmittedEvaluation(
+    sessionId: string,
+    reviewerId: string
+  ): Promise<boolean> {
+    if (this.findEvaluationId(sessionId, reviewerId) !== null) {
+      return true;
+    }
+    await this.loadFromDatabase(sessionId);
+    return this.findEvaluationId(sessionId, reviewerId) !== null;
+  }
+
+  public recordAiDraftViewed(sessionId: string, reviewerId: string, viewedAt = new Date()): Date {
+    const key = `${sessionId}:${reviewerId}`;
+    const existing = this.aiDraftViewedAtByKey.get(key);
+    if (existing) return existing;
+    this.aiDraftViewedAtByKey.set(key, viewedAt);
+    return viewedAt;
+  }
+
+  public getAiDraftViewedAt(sessionId: string, reviewerId: string): Date | undefined {
+    return this.aiDraftViewedAtByKey.get(`${sessionId}:${reviewerId}`);
   }
 }

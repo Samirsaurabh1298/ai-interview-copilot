@@ -278,7 +278,17 @@ describe("Multi-Reviewer Calibration & Consensus Routes (Task 16)", () => {
     expect(aiCollabDim?.requiresDiscussion).toBe(false);
   });
 
-  it("generates automated AI draft baseline scorecard for reviewer guidance", async () => {
+  it("C-3: rejects ai-draft with 409 SUBMIT_OWN_EVALUATION_FIRST until reviewer submits independent evaluation, then unlocks 200", async () => {
+    // Admin Carol has NOT submitted an evaluation for testSession yet -> must get 409!
+    const preSubmitRes = await app.inject({
+      method: "GET",
+      url: `/api/v1/sessions/${testSession.id}/scorecard/ai-draft`,
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    expect(preSubmitRes.statusCode).toBe(409);
+    expect(preSubmitRes.json().error).toBe("SUBMIT_OWN_EVALUATION_FIRST");
+
+    // Reviewer A HAS already submitted an evaluation -> 200 advisory draft
     const draftRes = await app.inject({
       method: "GET",
       url: `/api/v1/sessions/${testSession.id}/scorecard/ai-draft`,

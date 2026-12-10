@@ -91,27 +91,42 @@ export class ComplianceAuditService {
       }
 
       const aiDraft = await this.calibrationService.generateAiDraftScorecard(session.id);
-      const humanScoreSum = evaluations.reduce((sum, ev) => sum + ev.weightedTotalScore, 0);
-      const finalHumanScore = round2(humanScoreSum / evaluations.length);
+
+      // C-3 Override Audit Integrity: Compute agreement strictly from evaluations submitted
+      // BEFORE the reviewer first viewed the AI draft (aiDraftViewedAt).
+      const independentEvaluations = evaluations.filter((ev) => {
+        const viewedAt = this.calibrationService.getAiDraftViewedAt(session.id, ev.reviewerId);
+        if (!viewedAt) return true;
+        return new Date(ev.updatedAt ?? ev.createdAt).getTime() <= viewedAt.getTime();
+      });
+      const scoringEvaluations =
+        independentEvaluations.length > 0 ? independentEvaluations : evaluations;
+
+      const humanScoreSum = scoringEvaluations.reduce((sum, ev) => sum + ev.weightedTotalScore, 0);
+      const finalHumanScore = round2(humanScoreSum / scoringEvaluations.length);
       const aiDraftScore = round2(aiDraft.weightedTotalScore);
       const scoreDelta = round2(finalHumanScore - aiDraftScore);
 
-      // Human override if weighted score changed OR any rubric dimension mean differs from AI advisory rating
+      // Human override only measured across genuinely independent (pre-draft-view) evaluations
       let hasDimensionRatingDiff = false;
-      for (const aiDim of aiDraft.dimensions) {
-        if (aiDim.isNotApplicable) continue;
-        const ratings = evaluations
-          .map((ev) => ev.scores.find((s) => s.dimensionId === aiDim.dimensionId)?.rating)
-          .filter((r): r is 1 | 2 | 3 | 4 => typeof r === "number");
-        if (ratings.length > 0) {
-          const avgRating = ratings.reduce((a, b) => a + b, 0) / ratings.length;
-          if (Math.abs(avgRating - aiDim.rating) >= 0.25) {
-            hasDimensionRatingDiff = true;
-            break;
+      if (independentEvaluations.length > 0) {
+        for (const aiDim of aiDraft.dimensions) {
+          if (aiDim.isNotApplicable) continue;
+          const ratings = independentEvaluations
+            .map((ev) => ev.scores.find((s) => s.dimensionId === aiDim.dimensionId)?.rating)
+            .filter((r): r is 1 | 2 | 3 | 4 => typeof r === "number");
+          if (ratings.length > 0) {
+            const avgRating = ratings.reduce((a, b) => a + b, 0) / ratings.length;
+            if (Math.abs(avgRating - aiDim.rating) >= 0.25) {
+              hasDimensionRatingDiff = true;
+              break;
+            }
           }
         }
       }
-      const hasHumanOverride = Math.abs(scoreDelta) >= 0.01 || hasDimensionRatingDiff;
+      const hasHumanOverride =
+        independentEvaluations.length > 0 &&
+        (Math.abs(scoreDelta) >= 0.01 || hasDimensionRatingDiff);
 
       const isMultiReviewer = evaluations.length >= 2;
       let hasCalibrationVariance = false;
