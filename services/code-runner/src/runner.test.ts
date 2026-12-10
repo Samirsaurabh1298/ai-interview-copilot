@@ -24,7 +24,7 @@ describe("Isolated Code Runner", () => {
     expect(result.tests.length).toBe(2);
     expect(result.tests[0]?.passed).toBe(true);
     expect(result.tests[1]?.passed).toBe(true);
-    expect(result.sandboxed).toBe(true);
+    expect(result.sandboxed).toBe(false);
   }, 15000);
 
   it("accurately detects failing test assertions", async () => {

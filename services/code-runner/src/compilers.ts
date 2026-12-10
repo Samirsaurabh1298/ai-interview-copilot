@@ -43,7 +43,7 @@ export function executePolyglotCompiler(
           stderr: `Unsupported compiler language: ${request.language}`,
           durationMs: Date.now() - startTime,
           tests: [],
-          sandboxed: true,
+          sandboxed: false,
           error: `Unsupported compiler language: ${request.language}`,
         };
     }
@@ -74,7 +74,7 @@ export function prepareGoWorkspace(
           stderr: err.message,
           durationMs: Date.now() - startTime,
           tests: [],
-          sandboxed: true,
+          sandboxed: false,
           error: err.message,
         };
       }
@@ -111,7 +111,7 @@ export function prepareGoWorkspace(
           stderr: err.message,
           durationMs: Date.now() - startTime,
           tests: [],
-          sandboxed: true,
+          sandboxed: false,
           error: err.message,
         };
       }
@@ -160,7 +160,7 @@ function executeGoCompiler(
       stderr: "COMPILER_NOT_FOUND: Go compiler toolchain ('go') is not installed in current execution environment.",
       durationMs: Date.now() - startTime,
       tests: [],
-      sandboxed: true,
+      sandboxed: false,
       error: "COMPILER_NOT_FOUND: 'go' binary not found",
     };
   }
@@ -203,7 +203,7 @@ function executeGoCompiler(
       : stderr.trim(),
     durationMs,
     tests,
-    sandboxed: true,
+    sandboxed: false,
     error: noTestsExecuted
       ? "NO_TESTS_EXECUTED: Zero Go test cases ran (possible early process exit)."
       : run.error?.message,
@@ -227,7 +227,7 @@ function executeJavaCompiler(
       stderr: "COMPILER_NOT_FOUND: Java JDK compiler ('javac') is not installed in current execution environment.",
       durationMs: Date.now() - startTime,
       tests: [],
-      sandboxed: true,
+      sandboxed: false,
       error: "COMPILER_NOT_FOUND: 'javac' binary not found",
     };
   }
@@ -268,7 +268,7 @@ function executeJavaCompiler(
       stderr: compile.stderr || "Java compilation failed",
       durationMs: Date.now() - startTime,
       tests: [],
-      sandboxed: true,
+      sandboxed: false,
       error: "COMPILATION_ERROR: javac failed to compile solution",
     };
   }
@@ -301,7 +301,7 @@ function executeJavaCompiler(
     tests: sentinelVerified
       ? [{ name: "SolutionTest", passed, durationMs }]
       : [],
-    sandboxed: true,
+    sandboxed: false,
     error: earlyExit
       ? "EARLY_EXIT_DETECTED: Solution terminated JVM before test verification sentinel."
       : run.error?.message,
@@ -327,7 +327,7 @@ function executeCppCompiler(
       stderr: "COMPILER_NOT_FOUND: C++ compiler ('g++' or 'clang++') is not installed in current execution environment.",
       durationMs: Date.now() - startTime,
       tests: [],
-      sandboxed: true,
+      sandboxed: false,
       error: "COMPILER_NOT_FOUND: C++ compiler not found",
     };
   }
@@ -366,7 +366,7 @@ function executeCppCompiler(
       stderr: compileTest.stderr || "C++ test compilation failed",
       durationMs: Date.now() - startTime,
       tests: [],
-      sandboxed: true,
+      sandboxed: false,
       error: "COMPILATION_ERROR: C++ compiler failed to compile tests",
     };
   }
@@ -388,7 +388,7 @@ function executeCppCompiler(
       stderr: compile.stderr || "C++ compilation failed",
       durationMs: Date.now() - startTime,
       tests: [],
-      sandboxed: true,
+      sandboxed: false,
       error: "COMPILATION_ERROR: C++ compiler failed to compile solution",
     };
   }
@@ -418,7 +418,7 @@ function executeCppCompiler(
       : (run.stderr || "").trim(),
     durationMs,
     tests: sentinelVerified ? [{ name: "cpp_suite", passed, durationMs }] : [],
-    sandboxed: true,
+    sandboxed: false,
     error: earlyExit
       ? "EARLY_EXIT_DETECTED: Binary terminated before test verification sentinel."
       : run.error?.message,
@@ -459,7 +459,7 @@ function executeRustCompiler(
       stderr: "COMPILER_NOT_FOUND: Rust toolchain ('cargo' / 'rustc') is not installed in current execution environment.",
       durationMs: Date.now() - startTime,
       tests: [],
-      sandboxed: true,
+      sandboxed: false,
       error: "COMPILER_NOT_FOUND: 'cargo' binary not found",
     };
   }
@@ -504,7 +504,7 @@ function executeRustCompiler(
       : stderr.trim(),
     durationMs,
     tests,
-    sandboxed: true,
+    sandboxed: false,
     error: noTestsExecuted
       ? "NO_TESTS_EXECUTED: Zero Rust #[test] cases ran (possible early process::exit)."
       : run.error?.message,

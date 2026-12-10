@@ -53,7 +53,7 @@ export function preparePythonHarnessWorkspace(opts: {
             stderr: err.message,
             durationMs: Date.now() - startTime,
             tests: [],
-            sandboxed: true,
+            sandboxed: false,
             error: err.message,
           },
         };
@@ -237,7 +237,7 @@ export function prepareJsTsHarnessWorkspace(opts: {
           stderr: err.message,
           durationMs: Date.now() - startTime,
           tests: [],
-          sandboxed: true,
+          sandboxed: false,
           error: err.message,
         },
       };
@@ -403,7 +403,7 @@ run().catch((err) => {
         stderr: transpileResult.diagnosticError ?? "TypeScript syntax compilation failed.",
         durationMs: Date.now() - startTime,
         tests: [],
-        sandboxed: true,
+        sandboxed: false,
         error: transpileResult.diagnosticError ?? "TypeScript syntax compilation failed.",
       },
     };
@@ -505,7 +505,7 @@ export async function executeCodeInSandbox(
             stderr: err.message,
             durationMs: Date.now() - startTime,
             tests: [],
-            sandboxed: true,
+            sandboxed: false,
             error: err.message,
           };
         }
@@ -549,7 +549,7 @@ export async function executeCodeInSandbox(
             "COMPILER_NOT_FOUND: Python runtime ('python3' / 'python') is not installed in current execution environment.",
           durationMs: Date.now() - startTime,
           tests: [],
-          sandboxed: true,
+          sandboxed: false,
           error: "COMPILER_NOT_FOUND: Python binary not found",
         };
       }
@@ -611,7 +611,7 @@ export async function executeCodeInSandbox(
       stderr: executionResult.stderr.trim(),
       durationMs,
       tests,
-      sandboxed: true,
+      sandboxed: false,
       error: executionResult.error,
     };
   } finally {

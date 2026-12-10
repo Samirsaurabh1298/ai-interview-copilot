@@ -1,8 +1,8 @@
 import crypto from "node:crypto";
 import fastify, { FastifyRequest, FastifyReply } from "fastify";
-import cors from "@fastify/cors";
 import {
   CodeValidationRequestSchema,
+  isWeakOrPlaceholderSecret,
   LANGUAGE_RUNTIME_PROFILES,
 } from "@ai-copilot/contracts";
 import { executeCodeInSandbox } from "./runner.js";
@@ -43,9 +43,33 @@ export async function buildRunnerServer(options?: RunnerServerOptions) {
     options?.allowUnauthenticated ??
     (!configuredSecret && process.env.NODE_ENV === "test");
 
+  if (process.env.NODE_ENV === "production") {
+    if (executionMode === "local") {
+      throw new Error(
+        "Code Runner Server cannot start in production with RUNNER_EXECUTION_MODE='local' (unsandboxed host execution is forbidden)."
+      );
+    }
+    if (allowLocalFallback) {
+      throw new Error(
+        "Code Runner Server cannot start in production with ALLOW_LOCAL_SANDBOX_FALLBACK enabled (unsandboxed fallback is forbidden)."
+      );
+    }
+  }
+
   if (!allowUnauth && !configuredSecret) {
     throw new Error(
       "Code Runner Server cannot start unauthenticated: CODE_RUNNER_SECRET or CODE_RUNNER_AUTH_TOKEN must be configured."
+    );
+  }
+
+  if (
+    !allowUnauth &&
+    configuredSecret &&
+    process.env.NODE_ENV !== "test" &&
+    isWeakOrPlaceholderSecret(configuredSecret)
+  ) {
+    throw new Error(
+      "Code Runner Server cannot start: CODE_RUNNER_SECRET must be a strong non-default secret (>= 32 chars)."
     );
   }
 
@@ -53,11 +77,6 @@ export async function buildRunnerServer(options?: RunnerServerOptions) {
     logger: {
       level: process.env.NODE_ENV === "test" ? "silent" : "info",
     },
-  });
-
-  await app.register(cors, {
-    origin: true,
-    methods: ["GET", "POST", "OPTIONS"],
   });
 
   const authenticate = async (request: FastifyRequest, reply: FastifyReply) => {
@@ -133,7 +152,7 @@ export async function buildRunnerServer(options?: RunnerServerOptions) {
             stderr: `OCI_EXECUTION_BLOCKED: ${envInfo.blockReason || "Container sandbox (Podman/Docker + runsc) is unavailable and local fallback is disabled."}`,
             durationMs: 0,
             tests: [],
-            sandboxed: true,
+            sandboxed: false,
             error: envInfo.blockReason || "OCI_EXECUTION_BLOCKED",
           };
         }

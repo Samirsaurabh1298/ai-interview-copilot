@@ -193,4 +193,47 @@ describe("Runner Server & Token Authentication (LOOP 9.1)", () => {
       await appStrictOci.close();
     }
   });
+
+  it("I-3: blocks executionMode='local', allowLocalFallback=true, and weak secrets when NODE_ENV=production", async () => {
+    const prevNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = "production";
+    try {
+      await expect(
+        buildRunnerServer({
+          authToken: "9f8e7d6c5b4a3210fedcba98765432109f8e7d6c5b4a3210",
+          executionMode: "local",
+        })
+      ).rejects.toThrow(/local/i);
+
+      await expect(
+        buildRunnerServer({
+          authToken: "9f8e7d6c5b4a3210fedcba98765432109f8e7d6c5b4a3210",
+          executionMode: "auto",
+          allowLocalFallback: true,
+        })
+      ).rejects.toThrow(/fallback/i);
+
+      await expect(
+        buildRunnerServer({
+          authToken: "default-secure-runner-secret-change-me",
+          executionMode: "oci",
+          allowLocalFallback: false,
+        })
+      ).rejects.toThrow(/secret/i);
+    } finally {
+      process.env.NODE_ENV = prevNodeEnv;
+    }
+  });
+
+  it("I-3: omits Access-Control-Allow-Origin on cross-origin preflight to /validate", async () => {
+    const res = await appWithoutAuth.inject({
+      method: "OPTIONS",
+      url: "/validate",
+      headers: {
+        origin: "https://evil.example.com",
+        "access-control-request-method": "POST",
+      },
+    });
+    expect(res.headers["access-control-allow-origin"]).toBeUndefined();
+  });
 });

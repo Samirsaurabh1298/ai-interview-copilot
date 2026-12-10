@@ -51,7 +51,7 @@ export const CodeValidationResponseSchema = z.object({
   stderr: z.string(),
   durationMs: z.number().nonnegative(),
   tests: z.array(SingleTestResultSchema).default([]),
-  sandboxed: z.literal(true),
+  sandboxed: z.boolean(),
   error: z.string().optional(),
 });
 
