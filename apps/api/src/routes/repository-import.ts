@@ -42,6 +42,7 @@ export const repositoryImportRoutes: FastifyPluginAsync<{
           err.code === "ZIP_BOMB_DETECTED" ||
           err.code === "ZIP_EXCESSIVE_TOTAL_SIZE" ||
           err.code === "ZIP_EXCESSIVE_FILE_SIZE" ||
+          err.code === "ZIP_FILE_TOO_LARGE" ||
           err.code === "ZIP_EXCESSIVE_FILE_COUNT"
         ) {
           statusCode = 413;

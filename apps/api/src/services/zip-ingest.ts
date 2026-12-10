@@ -249,6 +249,13 @@ export class ZipIngestService {
         }
       }
 
+      if (entry.compressedSize > this.options.maxSingleFileBytes) {
+        throw new ZipIngestError(
+          "ZIP_FILE_TOO_LARGE",
+          `File '${normalizedPath}' compressed size (${entry.compressedSize} bytes) exceeds single-file limit (${this.options.maxSingleFileBytes} bytes)`
+        );
+      }
+
       if (entry.uncompressedSize > this.options.maxSingleFileBytes) {
         throw new ZipIngestError(
           "ZIP_EXCESSIVE_FILE_SIZE",
@@ -263,8 +270,26 @@ export class ZipIngestService {
         );
       }
 
-      // Read file content from local header
+      // Read file content from local header (bounded by maxSingleFileBytes during inflate)
       const content = this.extractEntryContent(buffer, entry);
+      if (content.length !== entry.uncompressedSize) {
+        throw new ZipIngestError(
+          "ZIP_SIZE_MISMATCH",
+          `File '${normalizedPath}' actual inflated size (${content.length} bytes) does not match declared header size (${entry.uncompressedSize} bytes)`
+        );
+      }
+      if (content.length > this.options.maxSingleFileBytes) {
+        throw new ZipIngestError(
+          "ZIP_FILE_TOO_LARGE",
+          `File '${normalizedPath}' inflated size (${content.length} bytes) exceeds single-file limit (${this.options.maxSingleFileBytes} bytes)`
+        );
+      }
+      if (cumulativeDecompressedBytes + content.length > this.options.maxTotalBytes) {
+        throw new ZipIngestError(
+          "ZIP_EXCESSIVE_TOTAL_SIZE",
+          `Total uncompressed payload (${cumulativeDecompressedBytes + content.length} bytes) exceeds maximum limit of ${this.options.maxTotalBytes} bytes`
+        );
+      }
       cumulativeDecompressedBytes += content.length;
 
       // Classify read-only status (e.g. test files, configuration files)
@@ -376,10 +401,19 @@ export class ZipIngestService {
       // Stored (no compression)
       return compressedData;
     } else if (entry.compressionMethod === 8) {
-      // Deflate
+      // Deflate with strict kernel output cap to neutralize zip bombs with forged headers
       try {
-        return zlib.inflateRawSync(compressedData);
+        return zlib.inflateRawSync(compressedData, {
+          maxOutputLength: this.options.maxSingleFileBytes,
+        });
       } catch (err) {
+        const errCode = (err as NodeJS.ErrnoException | undefined)?.code;
+        if (errCode === "ERR_BUFFER_TOO_LARGE") {
+          throw new ZipIngestError(
+            "ZIP_FILE_TOO_LARGE",
+            `Entry '${entry.fileName}' inflated beyond maximum single-file cap (${this.options.maxSingleFileBytes} bytes)`
+          );
+        }
         throw new ZipIngestError(
           "ZIP_DECOMPRESSION_FAILED",
           `Failed to decompress entry '${entry.fileName}': ${err instanceof Error ? err.message : String(err)}`
