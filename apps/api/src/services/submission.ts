@@ -12,7 +12,8 @@ import {
   SessionLockedError,
   detectHarnessTamperPatterns,
 } from "@ai-copilot/contracts";
-import { CodeRunnerClient } from "@ai-copilot/code-runner";
+import { CodeRunnerClient, executeSplitHiddenVerification } from "@ai-copilot/code-runner";
+import { findFlagshipHiddenProbe } from "../seeds/flagship-challenges.js";
 import type { AssessmentSessionService } from "./session.js";
 import type { CandidateInvitationService } from "./invitation.js";
 import type { AssessmentTemplateService } from "./template.js";
@@ -408,6 +409,10 @@ export class SubmissionService {
     const template =
       resolvedSnapshot?.snapshot ??
       this.templateService.getTemplateById(session.organizationId, session.templateId);
+    const liveTemplateMeta = this.templateService.getTemplateById(
+      session.organizationId,
+      session.templateId
+    );
     if (!template) {
       throw new Error(`Template '${session.templateId}' not found in organization '${session.organizationId}'`);
     }
@@ -506,8 +511,34 @@ export class SubmissionService {
               rawTaskSub.finalFiles,
               `${sessionId}:${tId}`
             );
-            const pCount = taskSandbox.tests.filter((t) => t.passed).length;
-            const tCount = taskSandbox.tests.length;
+            let combinedTests = taskSandbox.tests;
+            let combinedPassed = taskSandbox.passed;
+            const isRunnerDisabled =
+              process.env.RUNNER_EXECUTION_ENABLED === "false" ||
+              (process.env.RUNNER_EXECUTION_ENABLED === undefined && process.env.NODE_ENV !== "test");
+            const hiddenProbe = !isRunnerDisabled
+              ? findFlagshipHiddenProbe({
+                  slug: liveTemplateMeta?.slug,
+                  taskId: taskDef.id,
+                  title: taskDef.title,
+                })
+              : undefined;
+            if (hiddenProbe) {
+              const splitResult = await executeSplitHiddenVerification({
+                language: hiddenProbe.language,
+                files: rawTaskSub.finalFiles,
+                probeCode: hiddenProbe.probeCode,
+                ...(hiddenProbe.probeEntryFile ? { probeEntryFile: hiddenProbe.probeEntryFile } : {}),
+                evaluatorScript: hiddenProbe.evaluatorScript,
+                timeoutMs: 8000,
+                memoryLimitMb: 128,
+              });
+              combinedTests = [...taskSandbox.tests, ...splitResult.tests];
+              combinedPassed =
+                taskSandbox.passed === null ? null : Boolean(taskSandbox.passed && splitResult.passed);
+            }
+            const pCount = combinedTests.filter((t) => t.passed).length;
+            const tCount = combinedTests.length;
             const taskPoints = taskDef.points ?? taskDef.weight ?? 25;
             const earned = tCount > 0 ? Math.round((pCount / tCount) * taskPoints) : 0;
             evaluatedTaskSubmissions[tId] = {
@@ -519,11 +550,11 @@ export class SubmissionService {
               codeSubmission: {
                 ...(rawTaskSub.codeSubmission || { code: repoCode, language: repoLang }),
                 testResults: {
-                  passed: taskSandbox.passed,
+                  passed: combinedPassed,
                   passedCount: pCount,
                   totalCount: tCount,
                   durationMs: taskSandbox.durationMs,
-                  tests: taskSandbox.tests,
+                  tests: combinedTests,
                 },
               },
             };

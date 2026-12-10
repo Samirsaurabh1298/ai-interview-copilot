@@ -12,6 +12,13 @@ export interface FlagshipFileEntry {
   isReadOnly: boolean;
 }
 
+export interface HiddenDataProbeSpec {
+  language: "typescript" | "javascript" | "python";
+  probeEntryFile?: string;
+  probeCode: string;
+  evaluatorScript: string;
+}
+
 export interface FlagshipChallengeSpec {
   id: string;
   slug: string;
@@ -27,6 +34,7 @@ export interface FlagshipChallengeSpec {
   referenceFiles: Record<string, string>;
   verificationTestCode: string;
   hiddenTestCode: string;
+  hiddenDataProbe?: HiddenDataProbeSpec;
   acceptanceCriteria: string[];
   hints: string[];
   tags: string[];
@@ -415,6 +423,44 @@ test("reconcileFetchResponse strips dismissedIds even from newer responses", () 
   ]);
   assert.deepEqual(state.items.map((t) => t.id), ["t_keep"]);
 });`,
+    hiddenDataProbe: {
+      language: "typescript",
+      probeCode: `import {
+  filterAndSortTickets,
+  createQueueState,
+  dismissTicketOptimistically,
+  reconcileFetchResponse,
+} from "./src/index.ts";
+export function collectObservations() {
+  const input: any[] = [
+    { id: "late", title: "Late P0", priority: "P0", createdAt: 500 },
+    { id: "early", title: "Early P0", priority: "P0", createdAt: 100, tags: ["urgent"] },
+  ];
+  const sortedAll = filterAndSortTickets(input, {});
+  const tagged = filterAndSortTickets(input, { requiredTag: "urgent" });
+  let state = createQueueState();
+  state = dismissTicketOptimistically(state, "t_dismissed");
+  state = reconcileFetchResponse(state, 3, [
+    { id: "t_dismissed", title: "Ghost", priority: "P0", createdAt: 1 },
+    { id: "t_keep", title: "Live", priority: "P1", createdAt: 2 },
+  ]);
+  return {
+    sortedIds: sortedAll.map((t) => t.id),
+    taggedIds: tagged.map((t) => t.id),
+    reconciledIds: state.items.map((t) => t.id),
+  };
+}`,
+      evaluatorScript: `import fs from "node:fs";
+const raw = JSON.parse(fs.readFileSync(0, "utf8") || "{}");
+const obs = raw.observations || {};
+const tests = [];
+const t1 = JSON.stringify(obs.sortedIds) === JSON.stringify(["early", "late"]) && JSON.stringify(obs.taggedIds) === JSON.stringify(["early"]);
+tests.push({ name: "sorts equal-priority tickets deterministically and filters undefined tags", passed: t1, durationMs: 1, ...(t1 ? {} : { error: "Unexpected sort/tag output" }) });
+const t2 = JSON.stringify(obs.reconciledIds) === JSON.stringify(["t_keep"]);
+tests.push({ name: "reconcileFetchResponse strips dismissedIds cleanly", passed: t2, durationMs: 1, ...(t2 ? {} : { error: "Dismissed ticket leaked" }) });
+console.log(JSON.stringify({ passed: t1 && t2, tests }));
+`,
+    },
     acceptanceCriteria: [
       "filterAndSortTickets never mutates caller array references",
       "Orders P0 > P1 > P2 with createdAt ascending FIFO tie-breaker",
@@ -675,6 +721,36 @@ test("clamps stacked coupons exceeding 100% at zero cents and rounds fractional 
   assert.equal(applyDiscounts(999, ["SAVE20"]), 799);
   assert.equal(getStock("SKU-WIDGET"), 3);
 });`,
+    hiddenDataProbe: {
+      language: "typescript",
+      probeCode: `import { processCheckout } from "./src/checkout.ts";
+import { getStock, setStockForTest } from "./src/inventory.ts";
+import { applyDiscounts } from "./src/pricing.ts";
+export function collectObservations() {
+  setStockForTest("SKU-WIDGET", 4);
+  const receipt = processCheckout({
+    orderId: "ord_stacked",
+    sku: "SKU-WIDGET",
+    quantity: 1,
+    unitPriceCents: 1999,
+    coupons: ["LOYALTY40", "VIP70"],
+  });
+  return {
+    stackedTotalCents: receipt.totalCents,
+    roundedSave20: applyDiscounts(999, ["SAVE20"]),
+    remainingStock: getStock("SKU-WIDGET"),
+  };
+}`,
+      evaluatorScript: `import fs from "node:fs";
+const raw = JSON.parse(fs.readFileSync(0, "utf8") || "{}");
+const obs = raw.observations || {};
+const ok = obs.stackedTotalCents === 0 && obs.roundedSave20 === 799 && obs.remainingStock === 3;
+console.log(JSON.stringify({
+  passed: ok,
+  tests: [{ name: "clamps stacked coupons and rounds fractional cents", passed: ok, durationMs: 1, ...(ok ? {} : { error: "Pricing or inventory mismatch" }) }]
+}));
+`,
+    },
     acceptanceCriteria: [
       "Exact stock boundary allows available === quantity",
       "Failed discount calculation triggers releaseStock compensating rollback",
@@ -942,6 +1018,43 @@ test("uses constant-time timingSafeEqual comparison and releases lock on transie
   const second = await proc.process({ id: "j2", idempotencyKey: "k_retry", payload: "{}", attempt: 1 });
   assert.equal(second.status, "delivered");
 });`,
+    hiddenDataProbe: {
+      language: "typescript",
+      probeCode: `import fs from "node:fs";
+import { WebhookQueueProcessor } from "./src/processor.ts";
+import { verifyHmacSignature, signPayload } from "./src/signature.ts";
+import { computeBackoffMs } from "./src/retryPolicy.ts";
+export async function collectObservations() {
+  const sigSrc = fs.readFileSync("./src/signature.ts", "utf8");
+  let attemptCount = 0;
+  const proc = new WebhookQueueProcessor(
+    async () => {
+      attemptCount++;
+      if (attemptCount === 1) throw new Error("502 Bad Gateway");
+      return { statusCode: 200 };
+    },
+    { baseDelayMs: 100, maxDelayMs: 1000, maxAttempts: 3 }
+  );
+  const first = await proc.process({ id: "j2", idempotencyKey: "k_retry", payload: "{}", attempt: 0 });
+  const second = await proc.process({ id: "j2", idempotencyKey: "k_retry", payload: "{}", attempt: 1 });
+  return {
+    usesTimingSafeEqual: sigSrc.includes("timingSafeEqual"),
+    invalidSigAccepted: verifyHmacSignature("sec", "body", signPayload("sec", "body") + "extra"),
+    clampedBackoff: computeBackoffMs(-3, { baseDelayMs: 100, maxDelayMs: 1000, maxAttempts: 3 }),
+    firstStatus: first.status,
+    secondStatus: second.status,
+  };
+}`,
+      evaluatorScript: `import fs from "node:fs";
+const raw = JSON.parse(fs.readFileSync(0, "utf8") || "{}");
+const obs = raw.observations || {};
+const ok = obs.usesTimingSafeEqual === true && obs.invalidSigAccepted === false && obs.clampedBackoff === 100 && obs.firstStatus === "retry_scheduled" && obs.secondStatus === "delivered";
+console.log(JSON.stringify({
+  passed: ok,
+  tests: [{ name: "uses timingSafeEqual and releases lock on transient failure", passed: ok, durationMs: 1, ...(ok ? {} : { error: "Webhook security or lock state mismatch" }) }]
+}));
+`,
+    },
     acceptanceCriteria: [
       "Concurrent calls with same idempotencyKey invoke deliver only once via in-flight tracking",
       "Failed attempt removes idempotencyKey from inFlightKeys cleanly in finally",
@@ -1186,6 +1299,34 @@ def test_handles_ntp_clock_drift_backwards():
 
 test("monotonic guard against clock drift", test_handles_ntp_clock_drift_backwards)
 `,
+    hiddenDataProbe: {
+      language: "python",
+      probeEntryFile: "probe_rate_limiter.py",
+      probeCode: `from limiter.engine import SlidingWindowRateLimiter
+from limiter.models import LimitPolicy
+
+def collect_observations():
+    rl = SlidingWindowRateLimiter(LimitPolicy(max_requests=2, window_seconds=10.0))
+    return {
+        "checks": [
+            bool(rl.check_and_record("user_a", 200.0).allowed),
+            bool(rl.check_and_record("user_a", 204.0).allowed),
+            bool(rl.check_and_record("user_a", 201.0).allowed),
+            bool(rl.check_and_record("user_a", 209.5).allowed),
+            bool(rl.check_and_record("user_a", 210.0).allowed),
+        ]
+    }
+`,
+      evaluatorScript: `import fs from "node:fs";
+const raw = JSON.parse(fs.readFileSync(0, "utf8") || "{}");
+const obs = raw.observations || {};
+const ok = JSON.stringify(obs.checks) === JSON.stringify([true, true, false, false, true]);
+console.log(JSON.stringify({
+  passed: ok,
+  tests: [{ name: "monotonic guard against clock drift", passed: ok, durationMs: 1, ...(ok ? {} : { error: "Rate limiter drift output mismatch" }) }]
+}));
+`,
+    },
     acceptanceCriteria: [
       "prune_expired removes inactive keys completely so store.key_count() stays bounded",
       "Exact boundary (ts <= now - window_seconds) expires deterministically",
@@ -1575,6 +1716,36 @@ export function loadExternalFlagshipChallenges(seedPath: string): FlagshipChalle
   }
 
   return list as FlagshipChallengeSpec[];
+}
+
+export function findFlagshipHiddenProbe(opts: {
+  slug?: string | undefined;
+  taskId?: string | undefined;
+  title?: string | undefined;
+}): HiddenDataProbeSpec | undefined {
+  const matchSpec = (list: FlagshipChallengeSpec[]): HiddenDataProbeSpec | undefined => {
+    for (const c of list) {
+      if (
+        (opts.slug && (c.slug === opts.slug || opts.slug.startsWith(`${c.slug}-`))) ||
+        (opts.taskId && opts.taskId === `task_${c.id}`) ||
+        (opts.title && c.title === opts.title)
+      ) {
+        return c.hiddenDataProbe;
+      }
+    }
+    return undefined;
+  };
+
+  const externalSeedPath = process.env.FLAGSHIP_SEED_PATH?.trim();
+  if (externalSeedPath) {
+    try {
+      const found = matchSpec(loadExternalFlagshipChallenges(externalSeedPath));
+      if (found) return found;
+    } catch {
+      // Fall through cleanly to bundled spec check
+    }
+  }
+  return matchSpec(FLAGSHIP_CHALLENGES);
 }
 
 export function toFlagshipTemplateSeed(

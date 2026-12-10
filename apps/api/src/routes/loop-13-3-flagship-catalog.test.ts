@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { scrubTaskForCandidate } from "@ai-copilot/contracts";
 import { MockAIProvider } from "@ai-copilot/ai-core";
-import { executeCodeInSandbox } from "@ai-copilot/code-runner";
+import { executeCodeInSandbox, executeSplitHiddenVerification } from "@ai-copilot/code-runner";
 import { buildApp } from "../app.js";
 import { loadConfig } from "../config.js";
 import { FLAGSHIP_CHALLENGES } from "../seeds/flagship-challenges.js";
@@ -193,6 +193,41 @@ describe("LOOP 13.0.3: Flagship Multi-File Repository Catalog & Sandbox Verifica
         refHiddenRun.passed,
         `Reference hidden tests failed for ${spec.slug}: ${JSON.stringify(refHiddenRun.tests)} | ${refHiddenRun.stderr}`
       ).toBe(true);
+
+      // 3. R-1 Structural Split Verifier: child process emits data observations only; trusted process evaluates
+      if (spec.hiddenDataProbe) {
+        const starterSplit = await executeSplitHiddenVerification({
+          language: spec.hiddenDataProbe.language,
+          files: starterFiles,
+          probeCode: spec.hiddenDataProbe.probeCode,
+          ...(spec.hiddenDataProbe.probeEntryFile
+            ? { probeEntryFile: spec.hiddenDataProbe.probeEntryFile }
+            : {}),
+          evaluatorScript: spec.hiddenDataProbe.evaluatorScript,
+          timeoutMs: 10000,
+          memoryLimitMb: 128,
+        });
+        expect(
+          starterSplit.passed,
+          `Starter split hidden probe passed unexpectedly for ${spec.slug}`
+        ).toBe(false);
+
+        const refSplit = await executeSplitHiddenVerification({
+          language: spec.hiddenDataProbe.language,
+          files: spec.referenceFiles,
+          probeCode: spec.hiddenDataProbe.probeCode,
+          ...(spec.hiddenDataProbe.probeEntryFile
+            ? { probeEntryFile: spec.hiddenDataProbe.probeEntryFile }
+            : {}),
+          evaluatorScript: spec.hiddenDataProbe.evaluatorScript,
+          timeoutMs: 10000,
+          memoryLimitMb: 128,
+        });
+        expect(
+          refSplit.passed,
+          `Reference split hidden probe failed for ${spec.slug}: ${JSON.stringify(refSplit)}`
+        ).toBe(true);
+      }
     }
 
     // Verify Go flagship challenge has real package pool unit tests and fails honestly when starter or missing go compiler

@@ -1,4 +1,5 @@
 export * from "./runner.js";
+export * from "./hidden-verifier.js";
 export * from "./server.js";
 export * from "./client.js";
 export * from "./compilers.js";

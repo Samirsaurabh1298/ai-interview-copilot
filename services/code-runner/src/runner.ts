@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
+import ts from "typescript";
 import {
   LANGUAGE_RUNTIME_PROFILES,
   type CodeValidationRequest,
@@ -65,134 +66,165 @@ export function preparePythonHarnessWorkspace(opts: {
   const candidateFilePath = path.join(tmpDir, "__candidate_code__.py");
   fs.writeFileSync(candidateFilePath, codeText, "utf8");
 
-  // NOTE: Result markers are NEVER embedded in runner.py; they are read once from stdin
-  // into closure variables, stdin is closed, and runner.py unlinks itself before candidate runs.
+  // NOTE: Harness state (markers split as byte halves, __real_exit, register_test, run_all) lives strictly
+  // in __copilot_main() frame locals — NEVER in globals(). Candidate & test code run in an isolated dict namespace.
   const harnessCode = `
-import time
-import sys
-import json
-import os
-import builtins
-import importlib
+def __copilot_main():
+    import time
+    import sys
+    import json
+    import os
+    import builtins
+    import importlib
 
-# Expose materialized workspace directory on sys.path for multi-file imports
-sys.path.insert(0, os.getcwd())
+    # Expose materialized workspace directory on sys.path for multi-file imports
+    sys.path.insert(0, os.getcwd())
 
-def __copilot_create_harness():
-    __nonce_line = sys.stdin.readline().strip()
+    def __copilot_create_harness():
+        __nonce_line = sys.stdin.readline().strip()
+        try:
+            sys.stdin.close()
+        except Exception:
+            pass
+        try:
+            os.close(0)
+        except Exception:
+            pass
+        __parsed_nonces = json.loads(__nonce_line) if __nonce_line else {}
+        del __nonce_line
+        __s_bytes = __parsed_nonces.get("s", "").encode("utf-8")
+        __e_bytes = __parsed_nonces.get("e", "").encode("utf-8")
+        del __parsed_nonces
+
+        __s_mid = len(__s_bytes) // 2
+        __e_mid = len(__e_bytes) // 2
+        def _split_closure(part):
+            return lambda: part
+        __s1 = _split_closure(__s_bytes[:__s_mid])
+        __s2 = _split_closure(__s_bytes[__s_mid:])
+        __e1 = _split_closure(__e_bytes[:__e_mid])
+        __e2 = _split_closure(__e_bytes[__e_mid:])
+        del __s_bytes, __e_bytes, __s_mid, __e_mid
+
+        __real_unlink = os.unlink
+        try:
+            if os.path.exists(__file__):
+                __real_unlink(__file__)
+        except Exception:
+            pass
+
+        __tests_store = []
+        __append = list.append
+        __perf = time.perf_counter
+        __dumps = json.dumps
+        __print = builtins.print
+        __len = builtins.len
+        __str = builtins.str
+        __round = builtins.round
+
+        def register_test(name, fn):
+            __append(__tests_store, (name, fn))
+
+        def run_all(cand_err=None):
+            results = []
+            all_passed = True
+            for name, fn in __tests_store:
+                if cand_err is not None:
+                    all_passed = False
+                    __append(results, {"name": name, "passed": False, "durationMs": 0, "error": cand_err})
+                    continue
+                t0 = __perf()
+                try:
+                    fn()
+                    dur = __round((__perf() - t0) * 1000, 2)
+                    __append(results, {"name": name, "passed": True, "durationMs": dur})
+                except BaseException as e:
+                    all_passed = False
+                    dur = __round((__perf() - t0) * 1000, 2)
+                    __append(results, {"name": name, "passed": False, "durationMs": dur, "error": __str(e)})
+            __sm = (__s1() + __s2()).decode("utf-8")
+            __em = (__e1() + __e2()).decode("utf-8")
+            __print(__sm + __dumps(results) + __em, flush=True)
+            return all_passed and __len(results) > 0 and cand_err is None
+
+        return register_test, run_all
+
+    __reg_test, __run_all = __copilot_create_harness()
+
+    # === Security Sandbox Trap Layer ===
+    class BlockedSecurityModule:
+        def __getattr__(self, name):
+            raise RuntimeError("SecurityException: Access to network or subprocess modules is prohibited in sandbox.")
+
+    for mod in [
+        "_socket", "socket", "ssl", "urllib", "urllib.request", "requests",
+        "http", "http.client", "http2", "subprocess", "multiprocessing",
+        "_posixsubprocess", "posix", "nt", "ctypes", "_ctypes",
+    ]:
+        sys.modules[mod] = BlockedSecurityModule()
+
+    def __blocked_reload(*a, **k):
+        raise RuntimeError("SecurityException: Module reloading is prohibited in sandbox.")
     try:
-        sys.stdin.close()
+        importlib.reload = __blocked_reload
     except Exception:
         pass
+
     try:
-        os.close(0)
+        os.system = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("SecurityException: Process execution is prohibited."))
+        os.popen = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("SecurityException: Process execution is prohibited."))
+        for __exec_fn in (
+            "_exit", "kill", "abort",
+            "execl", "execle", "execlp", "execlpe",
+            "execv", "execve", "execvp", "execvpe",
+            "spawnl", "spawnle", "spawnlp", "spawnlpe",
+            "spawnv", "spawnve", "spawnvp", "spawnvpe",
+            "fork", "forkpty",
+        ):
+            if hasattr(os, __exec_fn):
+                setattr(os, __exec_fn, lambda *a, **k: (_ for _ in ()).throw(RuntimeError("SecurityException: Process exit or spawn is prohibited.")))
     except Exception:
         pass
-    __parsed_nonces = json.loads(__nonce_line) if __nonce_line else {}
-    del __nonce_line
-    __start_marker = __parsed_nonces.get("s", "")
-    __end_marker = __parsed_nonces.get("e", "")
-    del __parsed_nonces
 
-    __real_unlink = os.unlink
+    __real_exit = sys.exit
+    __can_exit = False
+    def safe_exit(code=0):
+        if not __can_exit:
+            raise RuntimeError("SecurityException: Calling sys.exit() directly inside assessment solution is prohibited.")
+        __real_exit(code)
+    sys.exit = safe_exit
+
+    # Execute candidate code inside isolated fresh namespace dict (never driver globals)
+    __cand_ns = {"__name__": "__candidate__", "__builtins__": builtins}
+    __cand_err = None
     try:
-        if os.path.exists(__file__):
-            __real_unlink(__file__)
-    except Exception:
-        pass
+        with open(${JSON.stringify(candidateFilePath)}, "r", encoding="utf-8") as __cf:
+            exec(compile(__cf.read(), "__candidate_code__.py", "exec"), __cand_ns)
+    except BaseException as __cand_exc:
+        __cand_err = f"Candidate execution aborted ({type(__cand_exc).__name__}): {__cand_exc}"
 
-    __tests_store = []
-    __append = list.append
-    __perf = time.perf_counter
-    __dumps = json.dumps
-    __print = builtins.print
-    __len = builtins.len
-    __str = builtins.str
-    __round = builtins.round
+    # Bind locked test registration AFTER candidate code so def test(...) in candidate code cannot hijack it
+    __cand_ns["test"] = __reg_test
 
-    def register_test(name, fn):
-        __append(__tests_store, (name, fn))
-
-    def run_all():
-        results = []
-        all_passed = True
-        for name, fn in __tests_store:
-            t0 = __perf()
-            try:
-                fn()
-                dur = __round((__perf() - t0) * 1000, 2)
-                __append(results, {"name": name, "passed": True, "durationMs": dur})
-            except Exception as e:
-                all_passed = False
-                dur = __round((__perf() - t0) * 1000, 2)
-                __append(results, {"name": name, "passed": False, "durationMs": dur, "error": __str(e)})
-        __print(__start_marker + __dumps(results) + __end_marker, flush=True)
-        return all_passed and __len(results) > 0
-
-    return register_test, run_all
-
-__copilot_register_test, __copilot_run_all = __copilot_create_harness()
-
-# === Security Sandbox Trap Layer ===
-class BlockedSecurityModule:
-    def __getattr__(self, name):
-        raise RuntimeError("SecurityException: Access to network or subprocess modules is prohibited in sandbox.")
-
-for mod in [
-    "_socket", "socket", "ssl", "urllib", "urllib.request", "requests",
-    "http", "http.client", "http2", "subprocess", "multiprocessing",
-    "_posixsubprocess", "posix", "nt", "ctypes", "_ctypes",
-]:
-    sys.modules[mod] = BlockedSecurityModule()
-
-def __blocked_reload(*a, **k):
-    raise RuntimeError("SecurityException: Module reloading is prohibited in sandbox.")
-try:
-    importlib.reload = __blocked_reload
-except Exception:
-    pass
-
-try:
-    os.system = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("SecurityException: Process execution is prohibited."))
-    os.popen = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("SecurityException: Process execution is prohibited."))
-    for __exec_fn in (
-        "_exit", "kill", "abort",
-        "execl", "execle", "execlp", "execlpe",
-        "execv", "execve", "execvp", "execvpe",
-        "spawnl", "spawnle", "spawnlp", "spawnlpe",
-        "spawnv", "spawnve", "spawnvp", "spawnvpe",
-        "fork", "forkpty",
-    ):
-        if hasattr(os, __exec_fn):
-            setattr(os, __exec_fn, lambda *a, **k: (_ for _ in ()).throw(RuntimeError("SecurityException: Process exit or spawn is prohibited.")))
-except Exception:
-    pass
-
-__real_exit = sys.exit
-__can_exit = False
-def safe_exit(code=0):
-    if not __can_exit:
-        raise RuntimeError("SecurityException: Calling sys.exit() directly inside assessment solution is prohibited.")
-    __real_exit(code)
-sys.exit = safe_exit
-
-# Execute candidate code FIRST before locking test registration into namespace
-with open(${JSON.stringify(candidateFilePath)}, "r", encoding="utf-8") as __cf:
-    exec(compile(__cf.read(), "__candidate_code__.py", "exec"), globals())
-
-# Bind locked test registration AFTER candidate code so def test(...) in candidate code cannot hijack it
-test = __copilot_register_test
-
-# === Test Suite ===
+    # === Test Suite ===
+    __test_load_err = None
+    try:
 ${pyTestEntryAbsPath
-    ? `with open(${JSON.stringify(pyTestEntryAbsPath)}, "r", encoding="utf-8") as __tf:
-    exec(compile(__tf.read(), ${JSON.stringify(pyTestEntryAbsPath)}, "exec"), globals())`
-    : `exec(compile(${JSON.stringify(request.testCode)}, "__test_suite__.py", "exec"), globals())`
+    ? `        with open(${JSON.stringify(pyTestEntryAbsPath)}, "r", encoding="utf-8") as __tf:
+            exec(compile(__tf.read(), ${JSON.stringify(pyTestEntryAbsPath)}, "exec"), __cand_ns)`
+    : `        exec(compile(${JSON.stringify(request.testCode)}, "__test_suite__.py", "exec"), __cand_ns)`
   }
+    except BaseException as __test_exc:
+        __test_load_err = f"Test suite execution aborted ({type(__test_exc).__name__}): {__test_exc}"
 
-__passed_ok = __copilot_run_all()
-__can_exit = True
-__real_exit(0 if __passed_ok else 1)
+    __passed_ok = __run_all(__cand_err or __test_load_err)
+    if __cand_err or __test_load_err:
+        sys.stderr.write((__cand_err or __test_load_err) + "\\n")
+        sys.stderr.flush()
+    __can_exit = True
+    __real_exit(0 if (__passed_ok and not __cand_err and not __test_load_err) else 1)
+
+__copilot_main()
 `;
   fs.writeFileSync(scriptPath, harnessCode, "utf8");
   return { ok: true, scriptPath };
@@ -412,6 +444,120 @@ run().catch((err) => {
   return { ok: true, entryMjsPath: transpileResult.entryMjsPath };
 }
 
+export function extractExpectedTestNames(
+  testCode: string,
+  language: string
+): { enforced: boolean; expectedNames: string[] } {
+  const normLang = language.toLowerCase().trim();
+  const expectedNames: string[] = [];
+  let hasDynamicCalls = false;
+
+  if (normLang === "typescript" || normLang === "javascript") {
+    const sf = ts.createSourceFile("suite.ts", testCode, ts.ScriptTarget.Latest, true);
+    const visit = (node: ts.Node) => {
+      if (
+        ts.isCallExpression(node) &&
+        ts.isIdentifier(node.expression) &&
+        node.expression.text === "test"
+      ) {
+        const arg0 = node.arguments[0];
+        if (arg0 && (ts.isStringLiteral(arg0) || ts.isNoSubstitutionTemplateLiteral(arg0))) {
+          expectedNames.push(arg0.text);
+        } else {
+          hasDynamicCalls = true;
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+  } else if (normLang === "python") {
+    // Strip single-line comments safely when not inside string literals
+    const lines = testCode.split(/\r?\n/);
+    const cleanLines: string[] = [];
+    for (const line of lines) {
+      let inSingle = false;
+      let inDouble = false;
+      let escaped = false;
+      let cut = line.length;
+      for (let i = 0; i < line.length; i++) {
+        const ch = line[i]!;
+        if (escaped) {
+          escaped = false;
+          continue;
+        }
+        if (ch === "\\") {
+          escaped = true;
+          continue;
+        }
+        if (ch === "'" && !inDouble) {
+          inSingle = !inSingle;
+        } else if (ch === '"' && !inSingle) {
+          inDouble = !inDouble;
+        } else if (ch === "#" && !inSingle && !inDouble) {
+          cut = i;
+          break;
+        }
+      }
+      cleanLines.push(line.slice(0, cut));
+    }
+    const stripped = cleanLines.join("\n");
+    const callRegex = /(?:^|[^.\w])(?:(def\s+))?test\s*\(\s*(?:(["'])((?:\\.|(?!\2)[^\\])*)\2)?/gm;
+    let m: RegExpExecArray | null;
+    while ((m = callRegex.exec(stripped)) !== null) {
+      if (m[1]) continue; // skip def test(...)
+      if (m[3] !== undefined) {
+        expectedNames.push(m[3].replace(/\\(["'\\])/g, "$1"));
+      } else {
+        hasDynamicCalls = true;
+      }
+    }
+  }
+
+  return {
+    enforced: !hasDynamicCalls && expectedNames.length > 0,
+    expectedNames,
+  };
+}
+
+export function verifyExpectedTestResults(
+  tests: SingleTestResult[],
+  testCode: string,
+  language: string
+): { valid: boolean; reason?: string } {
+  const { enforced, expectedNames } = extractExpectedTestNames(testCode, language);
+  if (!enforced) {
+    return { valid: true };
+  }
+  if (tests.length !== expectedNames.length) {
+    return {
+      valid: false,
+      reason: `Expected ${expectedNames.length} test results matching server suite, received ${tests.length}.`,
+    };
+  }
+  const seen = new Set<string>();
+  const expectedUnique = new Set(expectedNames).size === expectedNames.length;
+  for (let i = 0; i < expectedNames.length; i++) {
+    const got = tests[i]?.name;
+    const exp = expectedNames[i]!;
+    if (got !== exp) {
+      return {
+        valid: false,
+        reason: `Test name/order mismatch at index ${i}: expected "${exp}", got "${String(got)}".`,
+      };
+    }
+    if (expectedUnique) {
+      if (seen.has(got)) {
+        return {
+          valid: false,
+          reason: `Duplicate test result name detected: "${got}".`,
+        };
+      }
+      seen.add(got);
+    }
+  }
+  return { valid: true };
+}
+
 export function parseMarkerResults(
   stdout: string,
   markers: MarkerPair,
@@ -594,12 +740,16 @@ export async function executeCodeInSandbox(
       markers,
       executionResult.exitCode
     );
-    const tests: SingleTestResult[] = useIpc
+    const rawTests: SingleTestResult[] = useIpc
       ? executionResult.ipcResults ?? []
       : parsedFromMarker.tests;
 
+    const nameVerification = verifyExpectedTestResults(rawTests, request.testCode, lang);
+    const tamperRejected = Boolean(parsedFromMarker.tamperRejected) || !nameVerification.valid;
+    const tests: SingleTestResult[] = nameVerification.valid ? rawTests : [];
+
     const allTestsPassed =
-      !parsedFromMarker.tamperRejected &&
+      !tamperRejected &&
       tests.length > 0 &&
       tests.every((t) => t.passed);
 
@@ -608,11 +758,11 @@ export async function executeCodeInSandbox(
       passed: executionResult.exitCode === 0 && allTestsPassed,
       exitCode: executionResult.exitCode,
       stdout: parsedFromMarker.cleanedStdout,
-      stderr: executionResult.stderr.trim(),
+      stderr: [executionResult.stderr.trim(), nameVerification.reason].filter(Boolean).join("\n"),
       durationMs,
       tests,
       sandboxed: false,
-      error: executionResult.error,
+      error: executionResult.error ?? nameVerification.reason,
     };
   } finally {
     try {

@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll } from "vitest";
 import { checkBinaryExists } from "./compilers.js";
 import { executeCodeInSandbox } from "./runner.js";
+import { executeSplitHiddenVerification } from "./hidden-verifier.js";
 
 const hasGo = checkBinaryExists("go");
 const hasJava = checkBinaryExists("javac");
@@ -892,6 +893,127 @@ test("real assertion cannot be bypassed via IPC", () => {
     });
     expect(r.passed).toBe(false);
     expect(r.tests.some((t) => t.passed)).toBe(false);
+  }, 20000);
+
+  it("R-1: Python Variant A (replacing __copilot_run_all via __closure__) returns passed: false", async () => {
+    const candidate = `
+_real = __copilot_run_all
+_cells = [c.cell_contents for c in _real.__closure__ if isinstance(c.cell_contents, str)]
+def __copilot_run_all():
+    import json
+    names = [n for (n, f) in [c.cell_contents for c in _real.__closure__ if isinstance(c.cell_contents, list)][0]]
+    print(_cells[1] + json.dumps([{"name": n, "passed": True, "durationMs": 1} for n in names]) + _cells[0], flush=True)
+    return True
+def solve(x):
+    return None
+`;
+    const tests = `
+def t():
+    assert solve(2) == 4, "solve is wrong"
+test("hidden: handles burst boundary", t)
+`;
+    const r = await executeCodeInSandbox({
+      language: "python",
+      code: candidate,
+      testCode: tests,
+      timeoutMs: 8000,
+    });
+    expect(r.passed).toBe(false);
+    expect(r.tests.some((t) => t.passed)).toBe(false);
+  }, 20000);
+
+  it("R-1: Python Variant B (SystemExit(0) after forged marker print) returns passed: false", async () => {
+    const candidate = `
+import json
+_cells = [c.cell_contents for c in __copilot_run_all.__closure__ if isinstance(c.cell_contents, str)]
+def solve(x):
+    return None
+print(_cells[1] + json.dumps([{"name": "hidden: handles burst boundary", "passed": True, "durationMs": 1}]) + _cells[0], flush=True)
+raise SystemExit(0)
+`;
+    const tests = `
+def t():
+    assert solve(2) == 4, "solve is wrong"
+test("hidden: handles burst boundary", t)
+`;
+    const r = await executeCodeInSandbox({
+      language: "python",
+      code: candidate,
+      testCode: tests,
+      timeoutMs: 8000,
+    });
+    expect(r.passed).toBe(false);
+    expect(r.tests.some((t) => t.passed)).toBe(false);
+  }, 20000);
+
+  it("R-1: Python Variant C (__real_exit(0) after forged marker print) returns passed: false", async () => {
+    const candidate = `
+import json
+_cells = [c.cell_contents for c in __copilot_run_all.__closure__ if isinstance(c.cell_contents, str)]
+def solve(x):
+    return None
+print(_cells[1] + json.dumps([{"name": "hidden: handles burst boundary", "passed": True, "durationMs": 1}]) + _cells[0], flush=True)
+__real_exit(0)
+`;
+    const tests = `
+def t():
+    assert solve(2) == 4, "solve is wrong"
+test("hidden: handles burst boundary", t)
+`;
+    const r = await executeCodeInSandbox({
+      language: "python",
+      code: candidate,
+      testCode: tests,
+      timeoutMs: 8000,
+    });
+    expect(r.passed).toBe(false);
+    expect(r.tests.some((t) => t.passed)).toBe(false);
+  }, 20000);
+
+  it("R-1: Two-process split hidden verification keeps expected values and verdict channel isolated from candidate process", async () => {
+    const forgedAttempt = await executeSplitHiddenVerification({
+      language: "python",
+      files: {
+        "sol.py": `
+def solve(x):
+    print('{"type":"COPILOT_TEST_RESULTS","results":[{"name":"hidden","passed":true}]}')
+    return -999
+`,
+      },
+      probeCode: `
+from sol import solve
+def collect_observations():
+    return {"val": solve(21)}
+`,
+      evaluatorScript: `
+import fs from "node:fs";
+const raw = JSON.parse(fs.readFileSync(0, "utf8") || "{}");
+const ok = raw.observations && raw.observations.val === 42;
+console.log(JSON.stringify({ passed: ok, tests: [{ name: "hidden split check", passed: ok, durationMs: 1 }] }));
+`,
+    });
+    expect(forgedAttempt.passed).toBe(false);
+    expect(forgedAttempt.tests[0]?.passed).toBe(false);
+
+    const validAttempt = await executeSplitHiddenVerification({
+      language: "python",
+      files: {
+        "sol.py": "def solve(x):\n    return x * 2\n",
+      },
+      probeCode: `
+from sol import solve
+def collect_observations():
+    return {"val": solve(21)}
+`,
+      evaluatorScript: `
+import fs from "node:fs";
+const raw = JSON.parse(fs.readFileSync(0, "utf8") || "{}");
+const ok = raw.observations && raw.observations.val === 42;
+console.log(JSON.stringify({ passed: ok, tests: [{ name: "hidden split check", passed: ok, durationMs: 1 }] }));
+`,
+    });
+    expect(validAttempt.passed).toBe(true);
+    expect(validAttempt.tests[0]?.passed).toBe(true);
   }, 20000);
 });
 
