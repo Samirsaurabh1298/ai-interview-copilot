@@ -14,8 +14,8 @@
     "format": "prettier --write \"**/*.{ts,tsx,js,jsx,json,md}\""
   },
   "devDependencies": {
+    "jsdom": "^31.0.1",
     "prettier": "^3.5.3",
     "typescript": "^5.8.2"
   }
 }
-

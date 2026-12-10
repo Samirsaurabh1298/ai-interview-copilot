@@ -192,7 +192,7 @@ describe("LOOP 13.0.3 End-to-End Critical Journey: Recruiter -> Candidate -> Rev
 
     await waitFor(() => {
       expect(
-        screen.getByText("Multi-File Checkout & Inventory Pipeline")
+        screen.getByRole("heading", { name: "Multi-File Checkout & Inventory Pipeline" })
       ).toBeInTheDocument();
     });
 
