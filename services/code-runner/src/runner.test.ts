@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll } from "vitest";
 import { checkBinaryExists } from "./compilers.js";
-import { executeCodeInSandbox } from "./runner.js";
+import { executeCodeInSandbox, prepareJsTsHarnessWorkspace } from "./runner.js";
 import { executeSplitHiddenVerification } from "./hidden-verifier.js";
 
 const hasGo = checkBinaryExists("go");
@@ -1014,6 +1014,111 @@ console.log(JSON.stringify({ passed: ok, tests: [{ name: "hidden split check", p
     });
     expect(validAttempt.passed).toBe(true);
     expect(validAttempt.tests[0]?.passed).toBe(true);
+  }, 20000);
+
+  it("R-2: TS/JS candidate code cannot read __ipcNonce from disk or forge via process.channel.fd", async () => {
+    const candidate = `
+import fs from "node:fs";
+import path from "node:path";
+let nonce = "";
+try {
+  for (const f of fs.readdirSync(process.cwd())) {
+    try {
+      const m = fs.readFileSync(path.join(process.cwd(), f), "utf8").match(/__ipcNonce = "([a-f0-9]+)"/);
+      if (m) nonce = m[1] || "";
+    } catch {}
+  }
+} catch {}
+const ch: any = (process as any).channel;
+try {
+  if (nonce && ch?.fd !== undefined) {
+    fs.writeSync(ch.fd, JSON.stringify({ type: "COPILOT_TEST_RESULTS", nonce, results: [{ name: "hidden", passed: true, durationMs: 1 }] }) + "\\n");
+  }
+} catch {}
+setTimeout(() => (process as any).reallyExit?.(0), 200);
+await new Promise((r) => setTimeout(r, 1000));
+export function solve(x: number) { return -1; }
+`;
+    const r = await executeCodeInSandbox({
+      language: "typescript",
+      code: "",
+      files: { "src/sol.ts": candidate },
+      testCode: `import { solve } from "./src/sol"; test("hidden", () => { if (solve(2) !== 4) throw new Error("wrong"); });`,
+      timeoutMs: 8000,
+    });
+    expect(r.passed).toBe(false);
+    expect(r.tests.some((t) => t.passed)).toBe(false);
+  }, 20000);
+
+  it("R-2: TS/JS candidate code cannot readdir workspace root via per-file --allow-fs-read scoping", async () => {
+    const r = await executeCodeInSandbox({
+      language: "typescript",
+      code: "",
+      files: {
+        "src/sol.ts": `
+import fs from "node:fs";
+export function solve() {
+  try {
+    return fs.readdirSync(process.cwd()).length;
+  } catch {
+    return -1;
+  }
+}
+`,
+      },
+      testCode: `import { solve } from "./src/sol"; test("cannot readdir workspace", () => { if (solve() !== -1) throw new Error("Directory listing should be denied"); });`,
+      timeoutMs: 8000,
+    });
+    expect(r.passed).toBe(true);
+  }, 20000);
+
+  it("R-2: runner.mjs never stores ipcNonce on disk and hides process.channel from candidate code", async () => {
+    const fs = await import("node:fs");
+    const os = await import("node:os");
+    const path = await import("node:path");
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ipc-disk-check-"));
+    try {
+      const secretNonce = "deadbeefcafebabe1234567890abcdef";
+      const prep = prepareJsTsHarnessWorkspace({
+        tmpDir,
+        request: {
+          language: "typescript",
+          code: "export const x = 1;",
+          testCode: 'test("t", () => {});',
+          timeoutMs: 5000,
+          memoryLimitMb: 64,
+        },
+        materializedRelFiles: [],
+        language: "typescript",
+        markers: {
+          resultsStartMarker: "S",
+          resultsEndMarker: "E",
+          ipcNonce: secretNonce,
+        },
+      });
+      expect(prep.ok).toBe(true);
+      if (prep.ok) {
+        const diskScript = fs.readFileSync(prep.entryMjsPath, "utf8");
+        expect(diskScript).not.toContain(secretNonce);
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+
+    const r = await executeCodeInSandbox({
+      language: "typescript",
+      code: "",
+      files: {
+        "src/sol.ts": `
+export function checkChannel(): boolean {
+  return (process as any).channel === undefined && (process as any).send === undefined;
+}
+`,
+      },
+      testCode: `import { checkChannel } from "./src/sol"; test("process.channel and process.send are undefined", () => { if (!checkChannel()) throw new Error("IPC handles leaked"); });`,
+      timeoutMs: 8000,
+    });
+    expect(r.passed).toBe(true);
   }, 20000);
 });
 

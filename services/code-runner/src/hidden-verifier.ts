@@ -245,11 +245,12 @@ runProbe().catch((err) => {
           error: transpiled.diagnosticError || "Probe compilation failed",
         };
       }
+      const allowedReads = transpiled.allowedReadFiles ?? [transpiled.entryMjsPath];
       const res = await runSubprocess({
         binary: process.execPath,
         args: [
           "--permission",
-          `--allow-fs-read=${candidateDir}`,
+          ...allowedReads.map((f) => `--allow-fs-read=${f}`),
           "--disallow-code-generation-from-strings",
           "--no-addons",
           "--no-warnings",

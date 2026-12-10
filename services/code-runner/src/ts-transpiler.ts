@@ -6,6 +6,7 @@ export interface TranspileResult {
   ok: boolean;
   entryMjsPath: string;
   testEntryMjsPath?: string;
+  allowedReadFiles?: string[];
   diagnosticError?: string;
 }
 
@@ -230,14 +231,17 @@ export function prepareTranspiledJsWorkspace(opts: {
     knownRelFiles.add(opts.testEntryRelFile);
   }
 
+  const allowedReadFiles = new Set<string>();
+
   // 1. Transpile workspace .ts/.mts/.tsx files
   for (const relFile of opts.materializedRelFiles) {
+    const absSrcPath = path.resolve(opts.tmpDir, ...relFile.split("/"));
+    allowedReadFiles.add(absSrcPath);
     const ext = path.posix.extname(relFile).toLowerCase();
     if (!TS_EXTENSIONS.has(ext) && !(opts.language === "javascript" && JS_EXTENSIONS.has(ext))) {
       continue;
     }
 
-    const absSrcPath = path.resolve(opts.tmpDir, ...relFile.split("/"));
     const source = fs.readFileSync(absSrcPath, "utf8");
 
     if (TS_EXTENSIONS.has(ext)) {
@@ -252,6 +256,7 @@ export function prepareTranspiledJsWorkspace(opts: {
       const targetMjsAbs = path.resolve(opts.tmpDir, ...toMjsRelativePath(relFile).split("/"));
       fs.mkdirSync(path.dirname(targetMjsAbs), { recursive: true });
       fs.writeFileSync(targetMjsAbs, transpiled.code, "utf8");
+      allowedReadFiles.add(targetMjsAbs);
     }
   }
 
@@ -282,6 +287,7 @@ export function prepareTranspiledJsWorkspace(opts: {
     testEntryMjsPath = path.resolve(opts.tmpDir, ...testMjsRel.split("/"));
     fs.mkdirSync(path.dirname(testEntryMjsPath), { recursive: true });
     fs.writeFileSync(testEntryMjsPath, transpiledTest.code, "utf8");
+    allowedReadFiles.add(testEntryMjsPath);
   }
 
   // 3. Build final runner.mjs from transpiled harness
@@ -310,9 +316,11 @@ export function prepareTranspiledJsWorkspace(opts: {
   }
 
   fs.writeFileSync(entryMjsPath, harnessTranspiled.code, "utf8");
+  allowedReadFiles.add(entryMjsPath);
   return {
     ok: true,
     entryMjsPath,
+    allowedReadFiles: Array.from(allowedReadFiles),
     ...(testEntryMjsPath ? { testEntryMjsPath } : {}),
   };
 }

@@ -236,7 +236,7 @@ export function prepareJsTsHarnessWorkspace(opts: {
   materializedRelFiles: string[];
   language: "typescript" | "javascript";
   markers: MarkerPair;
-}): { ok: true; entryMjsPath: string } | { ok: false; response: CodeValidationResponse } {
+}): { ok: true; entryMjsPath: string; allowedReadFiles: string[] } | { ok: false; response: CodeValidationResponse } {
   const startTime = Date.now();
   const { tmpDir, request, materializedRelFiles, language, markers } = opts;
   const hasFiles = materializedRelFiles.length > 0;
@@ -283,14 +283,23 @@ export function prepareJsTsHarnessWorkspace(opts: {
 
   const harnessCode = `
 // === Security Sandbox Trap Layer ===
+// Force stdio stream binding before process.channel is hidden from candidate code.
+void process.stdout;
+void process.stderr;
 const __ipcSend = typeof process.send === "function" ? process.send.bind(process) : null;
-try {
-  Object.defineProperty(process, "send", {
-    value: undefined,
-    writable: false,
-    configurable: false,
-  });
-} catch {}
+const __ipcNoncePromise: Promise<string> = __ipcSend
+  ? new Promise<string>((resolve) => {
+      process.once("message", (msg: any) => {
+        setImmediate(() => {
+          resolve(
+            msg && msg.type === "COPILOT_INIT_NONCE" && typeof msg.nonce === "string"
+              ? msg.nonce
+              : ""
+          );
+        });
+      });
+    })
+  : Promise.resolve("");
 
 const __blockedNetwork = (api: string) => {
   throw new Error("SecurityException: Outbound network calls (" + api + ") are prohibited inside assessment sandbox.");
@@ -360,7 +369,6 @@ process.exit = ((code?: number) => {
 const __arrayPush = Function.prototype.call.bind(Array.prototype.push);
 const __jsonStringify = JSON.stringify;
 const __perfNow = performance.now.bind(performance);
-const __ipcNonce = ${JSON.stringify(markers.ipcNonce)};
 try {
   Object.freeze(Object.prototype);
   Object.freeze(Array.prototype);
@@ -379,6 +387,23 @@ Object.defineProperty(globalThis, "test", {
 
 // === Isolated Test Module Import & Execution ===
 async function run() {
+  // Capture nonce via first IPC message BEFORE locking process.send/process.channel or loading candidate code.
+  const __ipcNonce = await __ipcNoncePromise;
+  try {
+    Object.defineProperty(process, "send", {
+      value: undefined,
+      writable: false,
+      configurable: false,
+    });
+  } catch {}
+  try {
+    Object.defineProperty(process, "channel", {
+      value: undefined,
+      writable: false,
+      configurable: false,
+    });
+  } catch {}
+
   const { pathToFileURL } = await import("node:url");
   await import(pathToFileURL("__SANDBOX_TEST_ENTRY_PATH__").href);
   const results: any[] = [];
@@ -441,7 +466,11 @@ run().catch((err) => {
     };
   }
 
-  return { ok: true, entryMjsPath: transpileResult.entryMjsPath };
+  return {
+    ok: true,
+    entryMjsPath: transpileResult.entryMjsPath,
+    allowedReadFiles: transpileResult.allowedReadFiles ?? [transpileResult.entryMjsPath],
+  };
 }
 
 export function extractExpectedTestNames(
@@ -675,7 +704,7 @@ export async function executeCodeInSandbox(
       useIpc = true;
       args = [
         "--permission",
-        `--allow-fs-read=${tmpDir}`,
+        ...prepared.allowedReadFiles.map((allowedFile) => `--allow-fs-read=${allowedFile}`),
         `--allow-fs-write=${tmpDir}`,
         "--disallow-code-generation-from-strings",
         "--no-addons",
@@ -815,6 +844,14 @@ function runProcessIsolated(opts: {
     if (opts.stdinData !== undefined && child.stdin) {
       child.stdin.write(opts.stdinData);
       child.stdin.end();
+    }
+
+    if (opts.useIpc && opts.expectedIpcNonce) {
+      try {
+        child.send({ type: "COPILOT_INIT_NONCE", nonce: opts.expectedIpcNonce });
+      } catch {
+        // Ignore if child exited before receiving init nonce
+      }
     }
 
     const timer = setTimeout(() => {
