@@ -1,6 +1,9 @@
 import crypto from "node:crypto";
-import net from "node:net";
-import tls from "node:tls";
+import nodemailer from "nodemailer";
+
+export function sanitizeHeaderValue(value: string): string {
+  return value.replace(/[\r\n\0]+/g, " ").replace(/\s{2,}/g, " ").trim();
+}
 
 export interface TransactionalEmail {
   to: string;
@@ -101,121 +104,50 @@ export class SmtpEmailProvider implements EmailProvider {
   constructor(private readonly config: SmtpConfig) {}
 
   public async send(email: TransactionalEmail): Promise<EmailDeliveryResult> {
-    const messageId = `smtp_${crypto.randomBytes(12).toString("hex")}@${this.config.host}`;
-    const from = email.from || this.config.from;
+    const from = sanitizeHeaderValue(email.from || this.config.from);
+    const to = sanitizeHeaderValue(email.to);
+    const subject = sanitizeHeaderValue(email.subject);
+    const replyTo = email.replyTo ? sanitizeHeaderValue(email.replyTo) : undefined;
 
-    // Send via standard SMTP protocol
-    await this.sendViaSocket(email, messageId, from);
-
-    return {
-      messageId,
-      delivered: true,
-      provider: "smtp",
-      timestamp: new Date().toISOString(),
-      recipient: email.to,
-    };
-  }
-
-  private sendViaSocket(
-    email: TransactionalEmail,
-    messageId: string,
-    from: string
-  ): Promise<void> {
-    return new Promise((resolve, reject) => {
-      const isTls = this.config.secure || this.config.port === 465;
-      const socket = isTls
-        ? tls.connect({ host: this.config.host, port: this.config.port, timeout: 10000 })
-        : net.createConnection({ host: this.config.host, port: this.config.port, timeout: 10000 });
-
-      let responseBuffer = "";
-      let step = 0;
-
-      const sendLine = (line: string) => {
-        socket.write(`${line}\r\n`);
-      };
-
-      socket.on("error", (err) => {
-        socket.destroy();
-        reject(new Error(`SMTP delivery error to ${this.config.host}:${this.config.port}: ${err.message}`));
-      });
-
-      socket.on("timeout", () => {
-        socket.destroy();
-        reject(new Error(`SMTP connection timeout to ${this.config.host}:${this.config.port}`));
-      });
-
-      socket.on("data", (data) => {
-        responseBuffer += data.toString();
-        const lines = responseBuffer.split("\r\n");
-
-        while (lines.length > 1) {
-          const line = lines.shift()!;
-          const code = parseInt(line.substring(0, 3), 10);
-          if (line[3] === "-") continue; // Multi-line response
-
-          if (step === 0 && code === 220) {
-            step = 1;
-            sendLine(`HELO localhost`);
-          } else if (step === 1 && code === 250) {
-            if (this.config.user && this.config.pass) {
-              step = 2;
-              sendLine("AUTH LOGIN");
-            } else {
-              step = 4;
-              sendLine(`MAIL FROM:<${from}>`);
-            }
-          } else if (step === 2 && code === 334) {
-            step = 3;
-            sendLine(Buffer.from(this.config.user || "").toString("base64"));
-          } else if (step === 3 && code === 334) {
-            step = 4;
-            sendLine(Buffer.from(this.config.pass || "").toString("base64"));
-          } else if (step === 4 && (code === 235 || code === 250)) {
-            step = 5;
-            sendLine(`RCPT TO:<${email.to}>`);
-          } else if (step === 5 && code === 250) {
-            step = 6;
-            sendLine("DATA");
-          } else if (step === 6 && code === 354) {
-            step = 7;
-            const headers = [
-              `From: ${from}`,
-              `To: ${email.to}`,
-              `Subject: ${email.subject}`,
-              `Message-ID: <${messageId}>`,
-              `Date: ${new Date().toUTCString()}`,
-              "MIME-Version: 1.0",
-              'Content-Type: multipart/alternative; boundary="alt_boundary_part"',
-              "",
-              "--alt_boundary_part",
-              'Content-Type: text/plain; charset="UTF-8"',
-              "Content-Transfer-Encoding: 7bit",
-              "",
-              email.text,
-              "",
-              "--alt_boundary_part",
-              'Content-Type: text/html; charset="UTF-8"',
-              "Content-Transfer-Encoding: 7bit",
-              "",
-              email.html,
-              "",
-              "--alt_boundary_part--",
-              ".",
-            ].join("\r\n");
-            sendLine(headers);
-          } else if (step === 7 && code === 250) {
-            step = 8;
-            sendLine("QUIT");
-            socket.end();
-            resolve();
-          } else if (code >= 400) {
-            socket.destroy();
-            reject(new Error(`SMTP server rejected command: ${line}`));
+    const transporter = nodemailer.createTransport({
+      host: this.config.host,
+      port: this.config.port,
+      secure: Boolean(this.config.secure || this.config.port === 465),
+      ...(this.config.user && this.config.pass
+        ? {
+            auth: {
+              user: this.config.user,
+              pass: this.config.pass,
+            },
           }
-        }
-        responseBuffer = lines.join("\r\n");
-      });
+        : {}),
+      connectionTimeout: 10_000,
+      greetingTimeout: 10_000,
+      socketTimeout: 15_000,
     });
+
+    try {
+      const info = await transporter.sendMail({
+        from,
+        to,
+        ...(replyTo ? { replyTo } : {}),
+        subject,
+        text: email.text,
+        html: email.html,
+      });
+
+      return {
+        messageId:
+          info.messageId ||
+          `smtp_${crypto.randomBytes(12).toString("hex")}@${this.config.host}`,
+        delivered: true,
+        provider: "smtp",
+        timestamp: new Date().toISOString(),
+        recipient: to,
+      };
+    } finally {
+      transporter.close();
+    }
   }
 }
 
@@ -351,23 +283,28 @@ export class EmailDeliveryService {
   }
 
   public async sendEmail(email: TransactionalEmail): Promise<EmailDeliveryResult> {
-    if (!email.to || !email.to.trim() || !email.to.includes("@")) {
+    const cleanTo = sanitizeHeaderValue(email.to);
+    if (!cleanTo || !cleanTo.includes("@")) {
       throw new Error(`Invalid recipient email address: '${email.to}'`);
     }
 
     return this.provider.send({
       ...email,
-      from: email.from || this.defaultFrom,
+      to: cleanTo,
+      subject: sanitizeHeaderValue(email.subject),
+      from: sanitizeHeaderValue(email.from || this.defaultFrom),
+      ...(email.replyTo ? { replyTo: sanitizeHeaderValue(email.replyTo) } : {}),
     });
   }
 
   public async sendMagicLink(params: SendMagicLinkParams): Promise<EmailDeliveryResult> {
-    const orgName = params.organizationName || "AI Coding Assessment Platform";
+    const orgName = sanitizeHeaderValue(params.organizationName || "AI Coding Assessment Platform");
+    const recipientName = sanitizeHeaderValue(params.recipientName);
     const expiry = params.expiresInMinutes ?? 15;
-    const subject = `Sign in to ${orgName}`;
+    const subject = sanitizeHeaderValue(`Sign in to ${orgName}`);
 
     const text = [
-      `Hello ${params.recipientName},`,
+      `Hello ${recipientName},`,
       "",
       `Click the secure link below to sign in to ${orgName}:`,
       params.magicLinkUrl,
@@ -383,7 +320,7 @@ export class EmailDeliveryService {
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>${subject}</title>
+  <title>${escapeHtml(subject)}</title>
   <style>
     body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #f8fafc; color: #1e293b; margin: 0; padding: 32px 16px; }
     .card { max-width: 540px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 16px; padding: 32px; box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05); }
@@ -432,14 +369,20 @@ export class EmailDeliveryService {
   public async sendCandidateInvitation(
     params: SendCandidateInvitationParams
   ): Promise<EmailDeliveryResult> {
-    const subject = `Technical Assessment: ${params.challengeTitle} — ${params.organizationName}`;
+    const challengeTitle = sanitizeHeaderValue(params.challengeTitle);
+    const organizationName = sanitizeHeaderValue(params.organizationName);
+    const candidateName = sanitizeHeaderValue(params.candidateName);
+    const roleTitle = sanitizeHeaderValue(params.roleTitle);
+    const subject = sanitizeHeaderValue(
+      `Technical Assessment: ${challengeTitle} — ${organizationName}`
+    );
 
     const text = [
-      `Hello ${params.candidateName},`,
+      `Hello ${candidateName},`,
       "",
-      `${params.organizationName} has invited you to complete a technical assessment for the role of ${params.roleTitle}.`,
+      `${organizationName} has invited you to complete a technical assessment for the role of ${roleTitle}.`,
       "",
-      `Assessment Challenge: ${params.challengeTitle}`,
+      `Assessment Challenge: ${challengeTitle}`,
       `Time Limit:           ${params.durationMinutes} Minutes (once started)`,
       `Deadline:             Complete within ${params.deadlineDays} days`,
       "",
@@ -452,7 +395,7 @@ export class EmailDeliveryService {
       "• Final candidate evaluation is conducted by human engineering reviewers.",
       "",
       `Best regards,`,
-      `The ${params.organizationName} Hiring Team`,
+      `The ${organizationName} Hiring Team`,
     ].join("\n");
 
     const html = `
@@ -460,7 +403,7 @@ export class EmailDeliveryService {
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>${subject}</title>
+  <title>${escapeHtml(subject)}</title>
   <style>
     body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #f8fafc; color: #1e293b; margin: 0; padding: 32px 16px; }
     .card { max-width: 560px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 16px; padding: 32px; box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05); }
