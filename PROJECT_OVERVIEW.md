@@ -77,6 +77,8 @@ An authenticated, company-managed AI assistant is embedded directly inside an in
 └───────────────────────────────────┴────────────────────────────────────────────────────┘
 ```
 
+> **Pilot Deployment Topology (Single API Instance Guard):** This build runs a single Fastify API process protected by PostgreSQL session advisory locks (`pg_try_advisory_lock` across `buildApp`, `SessionExpiryProcessor`, and `DataRetentionProcessor`). Starting a second competing API instance against the same PostgreSQL database fails fast with `"Another API instance holds the lock. This build supports exactly one API instance; see Loop 16."` Multi-instance horizontal read-through scaling is scheduled for Loop 16.
+
 ---
 
 ## 2. Immutable Architectural Invariants

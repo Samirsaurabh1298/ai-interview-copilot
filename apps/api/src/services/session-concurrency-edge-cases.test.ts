@@ -359,11 +359,11 @@ describe("LOOP 10.0.4.2.1: Database Concurrency & Deadline Edge-Case Verificatio
     };
 
     // A. PAUSED state: both must reject with 409 INVALID_STATE
-    sessionService.pauseSession(sessionId, "Technical incident pause");
+    await sessionService.pauseSession(sessionId, "Technical incident pause");
     await testBothEndpoints(409, 409);
 
     // Resume session back to ACTIVE
-    sessionService.resumeSession(sessionId);
+    await sessionService.resumeSession(sessionId);
 
     // B. GRACE_PERIOD state: both must reject with 410 SESSION_EXPIRED
     await sessionRepo.atomicTransitionState(sessionId, [SessionState.ACTIVE], SessionState.GRACE_PERIOD);

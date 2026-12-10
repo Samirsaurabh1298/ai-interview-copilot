@@ -4,6 +4,16 @@ import type {
   ToolPolicy,
 } from "@ai-copilot/contracts";
 import { AIProviderError } from "@ai-copilot/ai-core";
+import type { SessionRepository } from "../repositories/session.repo.js";
+
+export class AIBudgetExhaustedError extends Error {
+  public readonly code = "AI_BUDGET_EXHAUSTED";
+  public readonly statusCode = 402;
+  constructor(message: string) {
+    super(message);
+    this.name = "AIBudgetExhaustedError";
+  }
+}
 
 export interface RateCard {
   inputPerMillionUsd: number;
@@ -30,6 +40,15 @@ export interface SessionBudgetRecord {
 
 export class AIUsageGatewayService {
   private sessionBudgets = new Map<string, SessionBudgetRecord>();
+  private sessionRepo: SessionRepository | undefined;
+
+  constructor(sessionRepo?: SessionRepository) {
+    this.sessionRepo = sessionRepo;
+  }
+
+  public setSessionRepository(repo: SessionRepository): void {
+    this.sessionRepo = repo;
+  }
 
   public getPolicy(sessionId?: string): ToolPolicy {
     if (sessionId && this.sessionBudgets.has(sessionId)) {
@@ -49,7 +68,8 @@ export class AIUsageGatewayService {
   public initializeSession(
     sessionId: string,
     policy?: Partial<ToolPolicy>,
-    createdAt?: Date
+    createdAt?: Date,
+    consumedUsd: number = 0
   ): void {
     const effectivePolicy: ToolPolicy = {
       allowedProvider: policy?.allowedProvider ?? "openai",
@@ -61,12 +81,14 @@ export class AIUsageGatewayService {
       allowDocumentation: policy?.allowDocumentation ?? true,
     };
 
+    const existing = this.sessionBudgets.get(sessionId);
+    const restoredConsumed = Number.isFinite(consumedUsd) ? Math.max(0, Number(consumedUsd)) : 0;
     this.sessionBudgets.set(sessionId, {
-      consumedUsd: 0,
-      reservedUsd: 0,
+      consumedUsd: restoredConsumed,
+      reservedUsd: existing?.reservedUsd ?? 0,
       policy: effectivePolicy,
-      createdAt: createdAt ?? new Date(),
-      activeReservations: new Map(),
+      createdAt: createdAt ?? existing?.createdAt ?? new Date(),
+      activeReservations: existing?.activeReservations ?? new Map(),
     });
   }
 
@@ -196,6 +218,40 @@ export class AIUsageGatewayService {
     return reservationId;
   }
 
+  /**
+   * Authoritative budget reservation: refreshes consumedUsd from DB before verifying
+   * dbConsumed + inMemoryReserved + estimate <= maxBudgetUsd.
+   */
+  public async reserveBudgetAsync(
+    sessionId: string,
+    model: string,
+    estimatedTokens:
+      | { input: number; output: number }
+      | {
+          inputTokens?: number | undefined;
+          maxCompletionTokens: number;
+          reasoningEffort?: ReasoningEffort | undefined;
+        } = { input: 1000, output: 1500 }
+  ): Promise<string> {
+    if (this.sessionRepo) {
+      const dbSession = await this.sessionRepo.findById(sessionId);
+      if (dbSession) {
+        const existing = this.sessionBudgets.get(sessionId);
+        if (!existing) {
+          this.initializeSession(
+            sessionId,
+            dbSession.toolPolicy,
+            dbSession.startedAt,
+            dbSession.consumedAiBudgetUsd
+          );
+        } else {
+          existing.consumedUsd = Math.max(existing.consumedUsd, dbSession.consumedAiBudgetUsd);
+        }
+      }
+    }
+    return this.reserveBudget(sessionId, model, estimatedTokens);
+  }
+
   public commitUsage(
     sessionId: string,
     reservationId: string,
@@ -226,6 +282,66 @@ export class AIUsageGatewayService {
       (billedOutputTokens / 1_000_000) * rate.outputPerMillionUsd;
 
     session.consumedUsd += costUsd;
+
+    return {
+      costUsd: Number(costUsd.toFixed(5)),
+      status: this.getBudgetStatus(sessionId),
+    };
+  }
+
+  /**
+   * Authoritative durable commit: executes atomicRecordAiUsage in DB when the session exists
+   * in storage, failing closed with HTTP 402 AIBudgetExhaustedError when budget cap is reached.
+   */
+  public async commitUsageAsync(
+    sessionId: string,
+    reservationId: string,
+    model: string,
+    inputTokens: number,
+    outputTokens: number,
+    extraReasoningTokens: number = 0
+  ): Promise<{ costUsd: number; status: SessionBudgetStatus }> {
+    let session = this.sessionBudgets.get(sessionId);
+    if (!session) {
+      this.initializeSession(sessionId);
+      session = this.sessionBudgets.get(sessionId)!;
+    }
+
+    const reservedAmount = session.activeReservations.get(reservationId) ?? 0;
+    session.reservedUsd = Math.max(0, session.reservedUsd - reservedAmount);
+    session.activeReservations.delete(reservationId);
+
+    const rate = PROVIDER_RATE_CARDS[model] ?? {
+      inputPerMillionUsd: 2.5,
+      outputPerMillionUsd: 10.0,
+    };
+    const billedOutputTokens = Math.max(0, outputTokens) + Math.max(0, extraReasoningTokens);
+    const costUsd =
+      (Math.max(0, inputTokens) / 1_000_000) * rate.inputPerMillionUsd +
+      (billedOutputTokens / 1_000_000) * rate.outputPerMillionUsd;
+
+    if (this.sessionRepo) {
+      const dbSession = await this.sessionRepo.findById(sessionId);
+      if (dbSession) {
+        const maxBudgetUsd = session.policy.maxBudgetUsd;
+        const dbResult = await this.sessionRepo.atomicRecordAiUsage(
+          sessionId,
+          costUsd,
+          maxBudgetUsd
+        );
+        if (!dbResult.success) {
+          session.consumedUsd = dbResult.newConsumedUsd;
+          throw new AIBudgetExhaustedError(
+            `Candidate session budget of $${maxBudgetUsd.toFixed(2)} USD exhausted or exceeded (consumed: $${dbResult.newConsumedUsd.toFixed(4)}, requested: $${costUsd.toFixed(4)}).`
+          );
+        }
+        session.consumedUsd = dbResult.newConsumedUsd;
+      } else {
+        session.consumedUsd += costUsd;
+      }
+    } else {
+      session.consumedUsd += costUsd;
+    }
 
     return {
       costUsd: Number(costUsd.toFixed(5)),

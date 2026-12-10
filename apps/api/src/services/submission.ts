@@ -743,7 +743,7 @@ export class SubmissionService {
 
     // 10. Synchronize associated invitation to completed
     if (session.invitationId && this.invitationService) {
-      this.invitationService.markInvitationCompleted(session.invitationId);
+      await this.invitationService.markInvitationCompleted(session.invitationId);
     }
 
     // 11. Record submission event into telemetry audit stream

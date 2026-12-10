@@ -1,8 +1,15 @@
 import crypto from "node:crypto";
+import type pg from "pg";
 import type { RetentionPurgeLog } from "@ai-copilot/contracts";
 import type { OrganizationService } from "./organization.js";
 import type { AssessmentSessionService } from "./session.js";
 import { ComplianceRepository } from "../repositories/compliance.repo.js";
+import {
+  acquireAdvisoryLock,
+  getPgPool,
+  RETENTION_PROCESSOR_ADVISORY_LOCK_KEY,
+  type AdvisoryLockHandle,
+} from "../db/connection.js";
 
 export interface DataRetentionOptions {
   sweepIntervalMs?: number;
@@ -12,6 +19,8 @@ export interface DataRetentionOptions {
 export class DataRetentionProcessor {
   private timer: NodeJS.Timeout | null = null;
   private isSweeping = false;
+  private advisoryLock: AdvisoryLockHandle | null = null;
+  private poolOverride: pg.Pool | undefined;
   private readonly sweepIntervalMs: number;
   private readonly enabled: boolean;
   private readonly complianceRepo: ComplianceRepository;
@@ -20,11 +29,31 @@ export class DataRetentionProcessor {
     private readonly orgService: OrganizationService,
     private readonly sessionService: AssessmentSessionService,
     complianceRepo?: ComplianceRepository,
-    options: DataRetentionOptions = {}
+    options: DataRetentionOptions = {},
+    poolOverride?: pg.Pool
   ) {
     this.complianceRepo = complianceRepo ?? new ComplianceRepository();
     this.sweepIntervalMs = options.sweepIntervalMs ?? 60 * 60 * 1000;
     this.enabled = options.enabled ?? true;
+    this.poolOverride = poolOverride;
+  }
+
+  public async acquireLock(): Promise<void> {
+    if (this.advisoryLock) return;
+    const effectivePool = this.poolOverride ?? getPgPool();
+    if (!effectivePool) return;
+    this.advisoryLock = await acquireAdvisoryLock(
+      effectivePool,
+      RETENTION_PROCESSOR_ADVISORY_LOCK_KEY
+    );
+  }
+
+  public async releaseLock(): Promise<void> {
+    if (this.advisoryLock) {
+      const lock = this.advisoryLock;
+      this.advisoryLock = null;
+      await lock.release();
+    }
   }
 
   public start(): void {
@@ -50,6 +79,15 @@ export class DataRetentionProcessor {
   ): Promise<RetentionPurgeLog[]> {
     if (this.isSweeping) return [];
     this.isSweeping = true;
+
+    let sweepScopedLock: AdvisoryLockHandle | null = null;
+    const effectivePool = this.poolOverride ?? getPgPool();
+    if (!this.advisoryLock && effectivePool) {
+      sweepScopedLock = await acquireAdvisoryLock(
+        effectivePool,
+        RETENTION_PROCESSOR_ADVISORY_LOCK_KEY
+      );
+    }
 
     const logs: RetentionPurgeLog[] = [];
     try {
@@ -119,7 +157,11 @@ export class DataRetentionProcessor {
       }
     } catch (err) {
       console.error("[DataRetentionProcessor] Sweep cycle error:", err);
+      throw err;
     } finally {
+      if (sweepScopedLock) {
+        await sweepScopedLock.release();
+      }
       this.isSweeping = false;
     }
 

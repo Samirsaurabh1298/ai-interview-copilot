@@ -1,4 +1,11 @@
+import type pg from "pg";
 import { SessionState } from "@ai-copilot/contracts";
+import {
+  acquireAdvisoryLock,
+  EXPIRY_PROCESSOR_ADVISORY_LOCK_KEY,
+  getPgPool,
+  type AdvisoryLockHandle,
+} from "../db/connection.js";
 import type { AssessmentSessionService } from "./session.js";
 import type { SubmissionService } from "./submission.js";
 import type { CandidateInvitationService } from "./invitation.js";
@@ -34,6 +41,8 @@ export interface SweepResult {
 export class SessionExpiryProcessor {
   private timer: NodeJS.Timeout | null = null;
   private isSweeping = false;
+  private advisoryLock: AdvisoryLockHandle | null = null;
+  private poolOverride: pg.Pool | undefined;
   private options: Required<SessionExpiryProcessorOptions>;
   private sessionRepo: SessionRepository;
   private submissionRepo: SubmissionRepository;
@@ -45,7 +54,8 @@ export class SessionExpiryProcessor {
     private eventsService?: SessionEventsService,
     options: SessionExpiryProcessorOptions = {},
     sessionRepo?: SessionRepository,
-    submissionRepo?: SubmissionRepository
+    submissionRepo?: SubmissionRepository,
+    poolOverride?: pg.Pool
   ) {
     this.options = {
       sweepIntervalMs: options.sweepIntervalMs ?? 5000,
@@ -54,6 +64,25 @@ export class SessionExpiryProcessor {
     };
     this.sessionRepo = sessionRepo ?? sessionService.getRepo();
     this.submissionRepo = submissionRepo ?? new SubmissionRepository();
+    this.poolOverride = poolOverride;
+  }
+
+  public async acquireLock(): Promise<void> {
+    if (this.advisoryLock) return;
+    const effectivePool = this.poolOverride ?? getPgPool();
+    if (!effectivePool) return;
+    this.advisoryLock = await acquireAdvisoryLock(
+      effectivePool,
+      EXPIRY_PROCESSOR_ADVISORY_LOCK_KEY
+    );
+  }
+
+  public async releaseLock(): Promise<void> {
+    if (this.advisoryLock) {
+      const lock = this.advisoryLock;
+      this.advisoryLock = null;
+      await lock.release();
+    }
   }
 
   public start(): void {
@@ -84,6 +113,15 @@ export class SessionExpiryProcessor {
     this.isSweeping = true;
     const finalizedSessionIds: string[] = [];
     let recoveredCount = 0;
+
+    let sweepScopedLock: AdvisoryLockHandle | null = null;
+    const effectivePool = this.poolOverride ?? getPgPool();
+    if (!this.advisoryLock && effectivePool) {
+      sweepScopedLock = await acquireAdvisoryLock(
+        effectivePool,
+        EXPIRY_PROCESSOR_ADVISORY_LOCK_KEY
+      );
+    }
 
     try {
       // 1. Crash Recovery: Detect and recover sessions stuck in FINALIZING (Phase 2 & Non-Negotiable Invariant 7)
@@ -198,7 +236,7 @@ export class SessionExpiryProcessor {
 
               // Synchronize associated invitation to completed
               if (session.invitationId && this.invitationService) {
-                this.invitationService.markInvitationCompleted(session.invitationId);
+                await this.invitationService.markInvitationCompleted(session.invitationId);
               }
             }
           } catch (err) {
@@ -215,6 +253,9 @@ export class SessionExpiryProcessor {
         durationMs: Date.now() - startTime,
       };
     } finally {
+      if (sweepScopedLock) {
+        await sweepScopedLock.release();
+      }
       this.isSweeping = false;
     }
   }

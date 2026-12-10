@@ -60,14 +60,17 @@ export const sessionsRoutes: FastifyPluginAsync<{
         });
       }
 
-      const session = sessionService.createSession(parse.data);
+      const session = await sessionService.createSession(parse.data);
       return reply.status(201).send(session);
     } catch (err: unknown) {
       if (isTenantOrAuthForbiddenError(err)) {
         return reply.status(403).send({ error: "FORBIDDEN", message: err instanceof Error ? err.message : "Forbidden" });
       }
       const message = err instanceof Error ? err.message : "Failed to create assessment session";
-      return reply.status(400).send({ error: "SESSION_CREATION_FAILED", message });
+      if (message.includes("does not exist") || message.includes("version")) {
+        return reply.status(400).send({ error: "SESSION_CREATION_FAILED", message });
+      }
+      throw err;
     }
   });
 
@@ -276,7 +279,7 @@ export const sessionsRoutes: FastifyPluginAsync<{
         });
       }
 
-      const submitted = sessionService.submitSession(sessionId, parse.data);
+      const submitted = await sessionService.submitSession(sessionId, parse.data);
       return reply.status(200).send({
         sessionId: submitted.id,
         status: submitted.status,
@@ -430,7 +433,7 @@ export const sessionsRoutes: FastifyPluginAsync<{
         initiatedBy = auth.memberId || auth.userId || auth.email || "proctor";
       }
 
-      const paused = sessionService.pauseSession(sessionId, body.reason, initiatedBy);
+      const paused = await sessionService.pauseSession(sessionId, body.reason, initiatedBy);
       return reply.status(200).send(paused);
     } catch (err: unknown) {
       if (err instanceof SessionNotFoundError) {
@@ -473,7 +476,7 @@ export const sessionsRoutes: FastifyPluginAsync<{
         initiatedBy = auth.memberId || auth.userId || auth.email || "proctor";
       }
 
-      const resumed = sessionService.resumeSession(sessionId, initiatedBy);
+      const resumed = await sessionService.resumeSession(sessionId, initiatedBy);
       return reply.status(200).send(resumed);
     } catch (err: unknown) {
       if (err instanceof SessionNotFoundError) {
@@ -589,7 +592,7 @@ export const sessionsRoutes: FastifyPluginAsync<{
         });
       }
 
-      const terminated = sessionService.terminateSession(sessionId, reason);
+      const terminated = await sessionService.terminateSession(sessionId, reason);
       return reply.status(200).send(terminated);
     } catch (err: unknown) {
       if (err instanceof SessionNotFoundError) {

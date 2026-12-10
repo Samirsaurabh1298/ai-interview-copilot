@@ -114,7 +114,7 @@ test("worker completes cleanly", () => {
     busyConfig.RUNNER_MAX_CONCURRENT_JOBS = 1;
     busyConfig.RUNNER_QUEUE_TIMEOUT_MS = 100;
 
-    const busyApp = await buildApp(busyConfig);
+    const busyApp = await buildApp(busyConfig, { skipAdvisoryLock: true });
     await busyApp.ready();
 
     try {

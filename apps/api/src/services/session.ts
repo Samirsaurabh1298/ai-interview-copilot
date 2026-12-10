@@ -85,14 +85,19 @@ export class AssessmentSessionService {
           this.sessionsByOrg.set(s.organizationId, orgSet);
         }
         orgSet.add(s.id);
-        this.gateway.initializeSession(s.id, s.toolPolicy, s.startedAt);
+        this.gateway.initializeSession(
+          s.id,
+          s.toolPolicy,
+          s.startedAt,
+          s.consumedAiBudgetUsd
+        );
       }
     } catch (err) {
       console.error("[AssessmentSessionService] Failed to load from database:", err);
     }
   }
 
-  public createSession(req: CreateSessionRequest): AssessmentSession {
+  public async createSession(req: CreateSessionRequest): Promise<AssessmentSession> {
     const org = this.orgService.getOrganizationById(req.organizationId);
     if (!org) {
       throw new Error(`Organization '${req.organizationId}' does not exist`);
@@ -167,6 +172,9 @@ export class AssessmentSessionService {
       updatedAt: startedAt,
     };
 
+    // Durable write-through to PostgreSQL before registering in memory
+    await this.repo.create(session);
+
     this.sessions.set(sessionId, session);
 
     let orgSet = this.sessionsByOrg.get(req.organizationId);
@@ -177,12 +185,7 @@ export class AssessmentSessionService {
     orgSet.add(sessionId);
 
     // Initialize Gateway with strict budget and time boundaries
-    this.gateway.initializeSession(sessionId, toolPolicy, startedAt);
-
-    // Durable write-through to PostgreSQL
-    this.repo.create(session).catch((err) => {
-      console.error("[AssessmentSessionService] DB session create error:", err);
-    });
+    this.gateway.initializeSession(sessionId, toolPolicy, startedAt, 0);
 
     if (accommodationApplied) {
       this.eventsService?.recordEventDirect(sessionId, "accommodation_applied", {
@@ -326,28 +329,38 @@ export class AssessmentSessionService {
     return session;
   }
 
-  public updateWorkspaceCode(
+  public async updateWorkspaceCode(
     sessionId: string,
     req: UpdateWorkspaceRequest
-  ): AssessmentSession {
+  ): Promise<AssessmentSession> {
     const session = this.assertCanCode(sessionId);
     const now = new Date();
 
-    session.lastPersistedRevision = (session.lastPersistedRevision ?? 0) + 1;
-    session.workspaceSnapshot.currentCode = req.code;
-    session.workspaceSnapshot.lastSavedAt = now;
-    session.workspaceSnapshot.revision = session.lastPersistedRevision;
-    session.updatedAt = now;
-
-    if (req.testResults) {
-      session.workspaceSnapshot.lastTestTotalCount = req.testResults.length;
-      session.workspaceSnapshot.lastTestPassedCount = req.testResults.filter((t) => t.passed).length;
-    }
+    const nextRevision = (session.lastPersistedRevision ?? 0) + 1;
+    const nextSnapshot = {
+      ...session.workspaceSnapshot,
+      currentCode: req.code,
+      lastSavedAt: now,
+      revision: nextRevision,
+      ...(req.testResults
+        ? {
+            lastTestTotalCount: req.testResults.length,
+            lastTestPassedCount: req.testResults.filter((t) => t.passed).length,
+          }
+        : {}),
+    };
 
     // Durable write-through to PostgreSQL with atomic revision increment
-    this.repo.updateWorkspaceSnapshot(sessionId, session.workspaceSnapshot).catch((err) => {
-      console.error("[AssessmentSessionService] DB snapshot update error:", err);
-    });
+    const persisted = await this.repo.updateWorkspaceSnapshot(sessionId, nextSnapshot);
+    if (persisted) {
+      session.lastPersistedRevision = persisted.lastPersistedRevision;
+      session.workspaceSnapshot = persisted.workspaceSnapshot;
+      session.updatedAt = persisted.updatedAt;
+    } else {
+      session.lastPersistedRevision = nextRevision;
+      session.workspaceSnapshot = nextSnapshot;
+      session.updatedAt = now;
+    }
 
     return session;
   }
@@ -372,10 +385,10 @@ export class AssessmentSessionService {
     return session;
   }
 
-  public submitSession(
+  public async submitSession(
     sessionId: string,
     req: SubmitSessionRequest
-  ): AssessmentSession {
+  ): Promise<AssessmentSession> {
     const session = this.getSession(sessionId);
 
     if (session.status === SessionState.SUBMITTED) {
@@ -387,34 +400,33 @@ export class AssessmentSessionService {
     }
 
     const submitDate = new Date();
+    const nextSnapshot = {
+      ...session.workspaceSnapshot,
+      ...(req.finalCode ? { currentCode: req.finalCode, lastSavedAt: submitDate } : {}),
+      ...(req.testResults
+        ? {
+            lastTestTotalCount: req.testResults.length,
+            lastTestPassedCount: req.testResults.filter((t) => t.passed).length,
+          }
+        : {}),
+    };
+
+    // Durable write-through to PostgreSQL
+    await this.repo.update(sessionId, {
+      status: SessionState.SUBMITTED,
+      submittedAt: submitDate,
+      workspaceSnapshot: nextSnapshot,
+    });
+
     session.status = SessionState.SUBMITTED;
     session.submittedAt = submitDate;
     session.updatedAt = submitDate;
-    if (req.finalCode) {
-      session.workspaceSnapshot.currentCode = req.finalCode;
-      session.workspaceSnapshot.lastSavedAt = submitDate;
-    }
-
-    if (req.testResults) {
-      session.workspaceSnapshot.lastTestTotalCount = req.testResults.length;
-      session.workspaceSnapshot.lastTestPassedCount = req.testResults.filter((t) => t.passed).length;
-    }
-
-    // Durable write-through to PostgreSQL
-    this.repo
-      .update(sessionId, {
-        status: SessionState.SUBMITTED,
-        submittedAt: submitDate,
-        workspaceSnapshot: session.workspaceSnapshot,
-      })
-      .catch((err) => {
-        console.error("[AssessmentSessionService] DB submit update error:", err);
-      });
+    session.workspaceSnapshot = nextSnapshot;
 
     return session;
   }
 
-  public pauseSession(sessionId: string, reason?: string, initiatedBy?: string): AssessmentSession {
+  public async pauseSession(sessionId: string, reason?: string, initiatedBy?: string): Promise<AssessmentSession> {
     const session = this.getSession(sessionId);
 
     if (session.status === SessionState.PAUSED) {
@@ -440,30 +452,25 @@ export class AssessmentSessionService {
 
     const now = new Date();
     const pauseReason = reason || "Proctor incident pause";
+
+    // Durable write-through with atomic transition
+    const res = await this.repo.atomicTransitionState(
+      sessionId,
+      [SessionState.ACTIVE, SessionState.CREATED],
+      SessionState.PAUSED,
+      {
+        pausedAt: now,
+        pauseReason,
+      }
+    );
+    if (res.session) {
+      session.stateVersion = res.session.stateVersion;
+    }
+
     session.status = SessionState.PAUSED;
     session.pausedAt = now;
     session.pauseReason = pauseReason;
     session.updatedAt = now;
-
-    // Durable write-through with atomic transition
-    this.repo
-      .atomicTransitionState(
-        sessionId,
-        [SessionState.ACTIVE, SessionState.CREATED],
-        SessionState.PAUSED,
-        {
-          pausedAt: now,
-          pauseReason,
-        }
-      )
-      .then((res) => {
-        if (res.session) {
-          session.stateVersion = res.session.stateVersion;
-        }
-      })
-      .catch((err) => {
-        console.error("[AssessmentSessionService] DB pause update error:", err);
-      });
 
     // Record server-authoritative audit trail event
     this.eventsService?.recordEventDirect(sessionId, "session_paused", {
@@ -475,7 +482,7 @@ export class AssessmentSessionService {
     return session;
   }
 
-  public resumeSession(sessionId: string, initiatedBy?: string): AssessmentSession {
+  public async resumeSession(sessionId: string, initiatedBy?: string): Promise<AssessmentSession> {
     const session = this.getSession(sessionId);
 
     if (session.status !== SessionState.PAUSED) {
@@ -501,35 +508,31 @@ export class AssessmentSessionService {
     const now = Date.now();
     const pausedAtMs = session.pausedAt ? new Date(session.pausedAt).getTime() : now;
     const pauseDurationMs = Math.max(0, now - pausedAtMs);
+    const nextTotalPausedMs = (session.totalPausedMs || 0) + pauseDurationMs;
+    const nextExpiresAt = new Date(new Date(session.expiresAt).getTime() + pauseDurationMs);
 
-    session.totalPausedMs = (session.totalPausedMs || 0) + pauseDurationMs;
-    session.expiresAt = new Date(new Date(session.expiresAt).getTime() + pauseDurationMs);
+    // Durable write-through to PostgreSQL
+    const res = await this.repo.atomicTransitionState(
+      sessionId,
+      [SessionState.PAUSED],
+      SessionState.ACTIVE,
+      {
+        totalPausedMs: nextTotalPausedMs,
+        expiresAt: nextExpiresAt,
+        pausedAt: null as any,
+        pauseReason: null as any,
+      }
+    );
+    if (res.session) {
+      session.stateVersion = res.session.stateVersion;
+    }
+
+    session.totalPausedMs = nextTotalPausedMs;
+    session.expiresAt = nextExpiresAt;
     session.pausedAt = undefined;
     session.pauseReason = undefined;
     session.status = SessionState.ACTIVE;
     session.updatedAt = new Date();
-
-    // Durable write-through to PostgreSQL
-    this.repo
-      .atomicTransitionState(
-        sessionId,
-        [SessionState.PAUSED],
-        SessionState.ACTIVE,
-        {
-          totalPausedMs: session.totalPausedMs,
-          expiresAt: session.expiresAt,
-          pausedAt: null as any,
-          pauseReason: null as any,
-        }
-      )
-      .then((res) => {
-        if (res.session) {
-          session.stateVersion = res.session.stateVersion;
-        }
-      })
-      .catch((err) => {
-        console.error("[AssessmentSessionService] DB resume update error:", err);
-      });
 
     // Record server-authoritative audit trail event
     this.eventsService?.recordEventDirect(sessionId, "session_resumed", {
@@ -543,7 +546,7 @@ export class AssessmentSessionService {
     return session;
   }
 
-  public terminateSession(sessionId: string, reason: string, initiatedBy?: string): AssessmentSession {
+  public async terminateSession(sessionId: string, reason: string, initiatedBy?: string): Promise<AssessmentSession> {
     const session = this.getSession(sessionId);
 
     const guardContext = {
@@ -563,29 +566,28 @@ export class AssessmentSessionService {
       guardContext
     );
 
+    // Durable write-through to PostgreSQL
+    const res = await this.repo.atomicTransitionState(
+      sessionId,
+      [
+        SessionState.CREATED,
+        SessionState.ACTIVE,
+        SessionState.PAUSED,
+        SessionState.GRACE_PERIOD,
+        SessionState.FINALIZING,
+      ],
+      SessionState.TERMINATED,
+      {
+        terminationReason: reason,
+      }
+    );
+    if (res.session) {
+      session.stateVersion = res.session.stateVersion;
+    }
+
     session.status = SessionState.TERMINATED;
     session.terminationReason = reason;
     session.updatedAt = new Date();
-
-    // Durable write-through to PostgreSQL
-    this.repo
-      .atomicTransitionState(
-        sessionId,
-        [
-          SessionState.CREATED,
-          SessionState.ACTIVE,
-          SessionState.PAUSED,
-          SessionState.GRACE_PERIOD,
-          SessionState.FINALIZING,
-        ],
-        SessionState.TERMINATED,
-        {
-          terminationReason: reason,
-        }
-      )
-      .catch((err) => {
-        console.error("[AssessmentSessionService] DB terminate update error:", err);
-      });
 
     this.eventsService?.recordEventDirect(sessionId, "session_terminated", {
       reason,

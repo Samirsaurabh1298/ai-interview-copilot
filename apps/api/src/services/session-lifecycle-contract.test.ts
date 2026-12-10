@@ -224,7 +224,7 @@ describe("LOOP 10.0.4.2: Deadline Enforcement & Finalization Contract Suite", ()
     const initialExpiresAt = new Date(initialDb!.expiresAt).getTime();
 
     // 1. Proctor pauses session
-    sessionService.pauseSession(sessionId, "Hardware failure incident");
+    await sessionService.pauseSession(sessionId, "Hardware failure incident");
     const pausedDb = await sessionRepo.findById(sessionId);
     expect(pausedDb?.status).toBe(SessionState.PAUSED);
 
@@ -246,7 +246,7 @@ describe("LOOP 10.0.4.2: Deadline Enforcement & Finalization Contract Suite", ()
     session.pausedAt = new Date(Date.now() - 15000);
 
     // 3. Proctor resumes session
-    sessionService.resumeSession(sessionId);
+    await sessionService.resumeSession(sessionId);
     const resumedDb = await sessionRepo.findById(sessionId);
     expect(resumedDb?.status).toBe(SessionState.ACTIVE);
 

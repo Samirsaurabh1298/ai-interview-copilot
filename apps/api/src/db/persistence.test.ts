@@ -16,7 +16,7 @@ describe("LOOP 6.1 — Database Persistence & Durability Integration Tests", () 
     config.DEFAULT_AI_PROVIDER = "mock";
     app = await buildApp(config);
     await app.ready();
-  });
+  }, 60000);
 
   afterAll(async () => {
     await app.close();

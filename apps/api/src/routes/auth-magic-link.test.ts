@@ -220,7 +220,7 @@ describe("LOOP 10: Production Magic Link Authentication & Runner Security Gate",
       lockedConfig.NODE_ENV = "test";
       lockedConfig.RUNNER_EXECUTION_ENABLED = false;
 
-      const lockedApp = await buildApp(lockedConfig);
+      const lockedApp = await buildApp(lockedConfig, { skipAdvisoryLock: true });
       await lockedApp.ready();
 
       const orgRes = await lockedApp.inject({
@@ -292,7 +292,7 @@ describe("LOOP 10: Production Magic Link Authentication & Runner Security Gate",
       lockedConfig.NODE_ENV = "test";
       lockedConfig.RUNNER_EXECUTION_ENABLED = false;
 
-      const lockedApp = await buildApp(lockedConfig);
+      const lockedApp = await buildApp(lockedConfig, { skipAdvisoryLock: true });
       await lockedApp.ready();
 
       const orgRes = await lockedApp.inject({

@@ -284,7 +284,7 @@ describe("LOOP 10.0.4: Assessment Lifecycle State Machine, CAS & Concurrency Sui
     const { sessionId } = await createCandidateSession("pause_race@test.com", "Pause Race Candidate");
 
     // Pause session
-    sessionService.pauseSession(sessionId, "Hardware incident during interview", "proctor_lead");
+    await sessionService.pauseSession(sessionId, "Hardware incident during interview", "proctor_lead");
     const paused = sessionService.getSession(sessionId);
     expect(paused.status).toBe(SessionState.PAUSED);
 
@@ -294,12 +294,12 @@ describe("LOOP 10.0.4: Assessment Lifecycle State Machine, CAS & Concurrency Sui
 
     // Proctor resumes session after 60ms delay
     await new Promise((r) => setTimeout(r, 60));
-    const resumed = sessionService.resumeSession(sessionId, "proctor_lead");
+    const resumed = await sessionService.resumeSession(sessionId, "proctor_lead");
     expect(resumed.status).toBe(SessionState.ACTIVE);
     expect(resumed.totalPausedMs).toBeGreaterThanOrEqual(40);
 
     // Editing allowed again
-    const updated = sessionService.updateWorkspaceCode(sessionId, {
+    const updated = await sessionService.updateWorkspaceCode(sessionId, {
       code: "export const recoveredAfterPause = true;",
     });
     expect(updated.workspaceSnapshot.currentCode).toBe("export const recoveredAfterPause = true;");
@@ -369,10 +369,10 @@ describe("LOOP 10.0.4: Assessment Lifecycle State Machine, CAS & Concurrency Sui
     expect(session.lastPersistedRevision).toBe(0);
 
     // Autosave updates incrementing revision counter
-    sessionService.updateWorkspaceCode(sessionId, { code: "export class Mutex { locked = false; }" });
+    await sessionService.updateWorkspaceCode(sessionId, { code: "export class Mutex { locked = false; }" });
     expect(session.lastPersistedRevision).toBe(1);
 
-    sessionService.updateWorkspaceCode(sessionId, { code: "export class Mutex { locked = false; acquire() { this.locked = true; } }" });
+    await sessionService.updateWorkspaceCode(sessionId, { code: "export class Mutex { locked = false; acquire() { this.locked = true; } }" });
     expect(session.lastPersistedRevision).toBe(2);
 
     // Submit multi-task responses

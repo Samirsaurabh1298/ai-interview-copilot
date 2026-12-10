@@ -610,6 +610,79 @@ export async function checkDatabaseHealth(): Promise<{
   }
 }
 
+export const API_INSTANCE_ADVISORY_LOCK_KEY = 42151001;
+export const EXPIRY_PROCESSOR_ADVISORY_LOCK_KEY = 42151002;
+export const RETENTION_PROCESSOR_ADVISORY_LOCK_KEY = 42151003;
+export const SINGLE_INSTANCE_LOCK_ERROR_MESSAGE =
+  "Another API instance holds the lock. This build supports exactly one API instance; see Loop 16.";
+
+export interface AdvisoryLockHandle {
+  release: () => Promise<void>;
+}
+
+/**
+ * Returns the active pg.Pool when connected to external PostgreSQL, or null in PGlite mode.
+ */
+export function getPgPool(): pg.Pool | null {
+  return pool;
+}
+
+/**
+ * Acquires a PostgreSQL session advisory lock on a dedicated connection kept checked out
+ * until release() is invoked. Rejects with SINGLE_INSTANCE_LOCK_ERROR_MESSAGE if held elsewhere.
+ */
+export async function acquireAdvisoryLock(
+  targetPool: pg.Pool,
+  lockKey: number
+): Promise<AdvisoryLockHandle> {
+  const client = await targetPool.connect();
+  try {
+    const result = await client.query<{ acquired: boolean }>(
+      "SELECT pg_try_advisory_lock($1) AS acquired",
+      [lockKey]
+    );
+    const acquired = Boolean(result.rows?.[0]?.acquired);
+    if (!acquired) {
+      await client.release();
+      throw new Error(SINGLE_INSTANCE_LOCK_ERROR_MESSAGE);
+    }
+
+    let released = false;
+    return {
+      release: async () => {
+        if (released) return;
+        released = true;
+        try {
+          await client.query("SELECT pg_advisory_unlock($1)", [lockKey]);
+        } catch {
+          // Connection may already be closed during pool shutdown
+        } finally {
+          await client.release();
+        }
+      },
+    };
+  } catch (err) {
+    if (!(err instanceof Error && err.message === SINGLE_INSTANCE_LOCK_ERROR_MESSAGE)) {
+      await client.release();
+    }
+    throw err;
+  }
+}
+
+/**
+ * Acquires the process-wide single-instance advisory lock when PostgreSQL is configured.
+ * Returns null under embedded PGlite.
+ */
+export async function acquireSingleInstanceAdvisoryLock(
+  targetPool?: pg.Pool
+): Promise<AdvisoryLockHandle | null> {
+  const effectivePool = targetPool ?? pool;
+  if (!effectivePool) {
+    return null;
+  }
+  return acquireAdvisoryLock(effectivePool, API_INSTANCE_ADVISORY_LOCK_KEY);
+}
+
 /**
  * Gracefully shuts down pool and database resources.
  */

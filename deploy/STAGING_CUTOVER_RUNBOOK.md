@@ -6,6 +6,7 @@ This runbook documents the **4 sequential launch gates** required to promote **R
 > - **Node.js:** `v22.x` LTS (Maintenance LTS; upgrade plan targeting **Node 24 LTS** before Q3 production hardening).
 > - **Primary B2B Client:** React 19 Web Application (`http://localhost:5173` / staging HTTPS origin). Electron shell in `apps/desktop` is an optional local/dev wrapper only.
 > - **Migrations:** 7 sequential Drizzle SQL migrations (`apps/api/drizzle/0000`–`0006`) across **19 normalized tables**.
+> - **Single API Instance Constraint:** Run **exactly one** `apps/api` instance against PostgreSQL 16 (and one background `SessionExpiryProcessor` / `DataRetentionProcessor`). Startup acquires PostgreSQL session advisory locks (`pg_try_advisory_lock`); a second instance fails fast with `"Another API instance holds the lock. This build supports exactly one API instance; see Loop 16."` Multi-instance API scaling ships in Loop 16.
 
 ---
 

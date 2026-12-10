@@ -181,7 +181,7 @@ describe("LOOP 15.0.1: Zero-Trust Auth Matrix & Secret Fail-Fast Suite", () => {
         DEFAULT_AI_PROVIDER: "mock",
         JWT_SECRET: "9f8e7d6c5b4a3210fedcba98765432109f8e7d6c5b4a3210",
         CODE_RUNNER_SECRET: "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718",
-      } as AppConfig);
+      } as AppConfig, { skipAdvisoryLock: true });
       await pilotApp.ready();
       const unmountedRes = await pilotApp.inject({
         method: "POST",

@@ -106,7 +106,7 @@ export const invitationsRoutes: FastifyPluginAsync<{
 
       const memberId = auth.memberId;
 
-      const invitation = invitationService.createInvitation(parse.data, memberId);
+      const invitation = await invitationService.createInvitation(parse.data, memberId);
       return reply.status(201).send(invitation);
     } catch (err: unknown) {
       if (isTenantOrAuthForbiddenError(err)) {
@@ -114,7 +114,10 @@ export const invitationsRoutes: FastifyPluginAsync<{
         return reply.status(403).send({ error: "FORBIDDEN", message });
       }
       const message = err instanceof Error ? err.message : "Failed to create invitation";
-      return reply.status(400).send({ error: "INVITATION_CREATION_FAILED", message });
+      if (message.includes("does not exist") || message.includes("not found")) {
+        return reply.status(400).send({ error: "INVITATION_CREATION_FAILED", message });
+      }
+      throw err;
     }
   });
 
@@ -241,7 +244,7 @@ export const invitationsRoutes: FastifyPluginAsync<{
         });
       }
 
-      const revoked = invitationService.revokeInvitation(orgId, invitationId);
+      const revoked = await invitationService.revokeInvitation(orgId, invitationId);
       return reply.status(200).send(revoked);
     } catch (err: unknown) {
       if (err instanceof TenantAccessDeniedError || err instanceof AuthorizationError) {

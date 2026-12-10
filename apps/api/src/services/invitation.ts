@@ -124,10 +124,10 @@ export class CandidateInvitationService {
     }
   }
 
-  public createInvitation(
+  public async createInvitation(
     req: CreateInvitationRequest,
     invitedByMemberId?: string
-  ): CandidateInvitation {
+  ): Promise<CandidateInvitation> {
     const org = this.orgService.getOrganizationById(req.organizationId);
     if (!org) {
       throw new Error(`Organization '${req.organizationId}' does not exist`);
@@ -161,6 +161,9 @@ export class CandidateInvitationService {
       createdAt: now,
     };
 
+    // Durable write-through to PostgreSQL before registering in memory
+    await this.repo.create(invitation);
+
     this.invitationsById.set(invitationId, invitation);
     this.tokenToId.set(invitationToken, invitationId);
 
@@ -171,12 +174,7 @@ export class CandidateInvitationService {
     }
     orgSet.add(invitationId);
 
-    // Durable write-through to PostgreSQL
-    this.repo.create(invitation).catch((err) => {
-      console.error("[CandidateInvitationService] DB invitation create error:", err);
-    });
-
-    // Transactional candidate invitation email dispatch
+    // Transactional candidate invitation email dispatch (non-blocking SMTP notification)
     const baseUrl = this.baseUrl || process.env.APP_BASE_URL || "http://localhost:5173";
     const assessmentUrl = `${baseUrl}/?invite=${invitationToken}`;
 
@@ -231,7 +229,7 @@ export class CandidateInvitationService {
         const session = this.sessionService.getSession(invitation.sessionId);
         if (normalizeSessionState(session.status) === SessionState.SUBMITTED) {
           invitation.status = "completed";
-          this.repo.update(invitation.id, { status: "completed" }).catch(() => {});
+          this.repo.update(invitation.id, { status: "completed" }).catch(() => { });
         }
       } catch {
         // ignore
@@ -294,7 +292,7 @@ export class CandidateInvitationService {
     };
   }
 
-  public acceptInvitation(token: string): AcceptInvitationResponse {
+  public async acceptInvitation(token: string): Promise<AcceptInvitationResponse> {
     const invitation = this.getInvitationByToken(token);
 
     if (invitation.status === "completed") {
@@ -306,7 +304,7 @@ export class CandidateInvitationService {
         const session = this.sessionService.getSession(invitation.sessionId);
         if (normalizeSessionState(session.status) === SessionState.SUBMITTED) {
           invitation.status = "completed";
-          this.repo.update(invitation.id, { status: "completed" }).catch(() => {});
+          await this.repo.update(invitation.id, { status: "completed" });
           throw new InvitationInvalidStateError("This assessment session has already been completed and submitted");
         }
       } catch (err) {
@@ -363,7 +361,7 @@ export class CandidateInvitationService {
     if (!sessionId) {
       const receiptId = "drcpt_" + crypto.randomBytes(8).toString("hex") + "_" + Date.now();
       if (this.sessionService) {
-        const session = this.sessionService.createSession({
+        const session = await this.sessionService.createSession({
           organizationId: invitation.organizationId,
           templateId: invitation.templateId,
           versionId: invitation.versionId,
@@ -406,12 +404,8 @@ export class CandidateInvitationService {
         consentedAt,
         createdAt: now,
       };
+      await this.complianceRepo.createDisclosureReceipt(disclosureReceipt);
       this.receiptsBySessionId.set(sessionId, disclosureReceipt);
-      this.trackWrite(
-        this.complianceRepo.createDisclosureReceipt(disclosureReceipt).catch((err) => {
-          console.error("[CandidateInvitationService] DB disclosure receipt create error:", err);
-        })
-      );
     }
 
     const candidateToken = this.authService.createCandidateToken({
@@ -422,10 +416,20 @@ export class CandidateInvitationService {
       validitySeconds: durationMinutes * 60,
     });
 
+    // Durable write-through to PostgreSQL before updating in-memory state
+    const nextAcceptedAt = invitation.acceptedAt ?? now;
+    const nextStartedAt = invitation.startedAt ?? now;
+    await this.repo.update(invitation.id, {
+      status: "started",
+      sessionId,
+      acceptedAt: nextAcceptedAt,
+      startedAt: nextStartedAt,
+    });
+
     invitation.status = "started";
     invitation.sessionId = sessionId;
-    invitation.acceptedAt = invitation.acceptedAt ?? now;
-    invitation.startedAt = invitation.startedAt ?? now;
+    invitation.acceptedAt = nextAcceptedAt;
+    invitation.startedAt = nextStartedAt;
 
     let session: any = null;
     if (sessionId && this.sessionService) {
@@ -436,28 +440,18 @@ export class CandidateInvitationService {
       }
     }
 
-    const sessionStartedAt = session?.startedAt ? new Date(session.startedAt) : (invitation.startedAt ?? now);
-    const sessionExpiresAt = session?.expiresAt ? new Date(session.expiresAt) : new Date(sessionStartedAt.getTime() + durationMinutes * 60 * 1000);
+    const sessionStartedAt = session?.startedAt
+      ? new Date(session.startedAt)
+      : nextStartedAt;
+    const sessionExpiresAt = session?.expiresAt
+      ? new Date(session.expiresAt)
+      : new Date(sessionStartedAt.getTime() + durationMinutes * 60 * 1000);
     const isSubmitted = session?.status
       ? normalizeSessionState(session.status) === SessionState.SUBMITTED
       : false;
     const remainingSeconds = isSubmitted
       ? 0
       : Math.max(0, Math.ceil((sessionExpiresAt.getTime() - Date.now()) / 1000));
-
-    // Durable write-through to PostgreSQL
-    this.trackWrite(
-      this.repo
-        .update(invitation.id, {
-          status: "started",
-          sessionId,
-          acceptedAt: invitation.acceptedAt,
-          startedAt: invitation.startedAt,
-        })
-        .catch((err) => {
-          console.error("[CandidateInvitationService] DB invitation status update error:", err);
-        })
-    );
 
     return {
       invitation,
@@ -481,12 +475,10 @@ export class CandidateInvitationService {
   }
 
   public async acceptInvitationAsync(token: string): Promise<AcceptInvitationResponse> {
-    const response = this.acceptInvitation(token);
-    await this.flush();
+    const response = await this.acceptInvitation(token);
     if (!response.disclosureReceipt) {
       const dbReceipt = await this.complianceRepo
-        .findDisclosureReceiptBySessionId(response.sessionId)
-        .catch(() => null);
+        .findDisclosureReceiptBySessionId(response.sessionId);
       if (dbReceipt) {
         this.receiptsBySessionId.set(response.sessionId, dbReceipt);
         return { ...response, disclosureReceipt: dbReceipt };
@@ -515,23 +507,22 @@ export class CandidateInvitationService {
     return list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
   }
 
-  public revokeInvitation(organizationId: string, invitationId: string): CandidateInvitation {
+  public async revokeInvitation(organizationId: string, invitationId: string): Promise<CandidateInvitation> {
     const invitation = this.invitationsById.get(invitationId);
     if (!invitation || invitation.organizationId !== organizationId) {
       throw new InvitationNotFoundError(`Invitation '${invitationId}' not found`);
     }
 
+    await this.repo.update(invitationId, { status: "revoked" });
     invitation.status = "revoked";
     return invitation;
   }
 
-  public markInvitationCompleted(invitationId: string): void {
+  public async markInvitationCompleted(invitationId: string): Promise<void> {
     const invitation = this.invitationsById.get(invitationId);
     if (!invitation) return;
+    await this.repo.update(invitationId, { status: "completed" });
     invitation.status = "completed";
-    this.repo.update(invitationId, { status: "completed" }).catch((err) => {
-      console.error("[CandidateInvitationService] DB update error on completion:", err);
-    });
   }
 
   public getInvitationBySessionId(sessionId: string): CandidateInvitation | undefined {

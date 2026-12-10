@@ -56,9 +56,21 @@ import { DataRetentionProcessor } from "./services/data-retention-processor.js";
 import { ComplianceAuditService } from "./services/compliance-audit.js";
 import { complianceRoutes } from "./routes/compliance.js";
 import type { AppConfig } from "./config.js";
-import { initDatabase, checkDatabaseHealth } from "./db/connection.js";
+import {
+  acquireSingleInstanceAdvisoryLock,
+  checkDatabaseHealth,
+  initDatabase,
+  type AdvisoryLockHandle,
+} from "./db/connection.js";
 
-export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
+export interface BuildAppOptions {
+  skipAdvisoryLock?: boolean;
+}
+
+export async function buildApp(
+  config: AppConfig,
+  options: BuildAppOptions = {}
+): Promise<FastifyInstance> {
   const app = fastify({
     logger:
       config.NODE_ENV === "test"
@@ -142,6 +154,42 @@ export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
 
   // Initialize Database Persistence Layer
   await initDatabase(config.DATABASE_URL);
+  const apiInstanceLock: AdvisoryLockHandle | null = options.skipAdvisoryLock
+    ? null
+    : await acquireSingleInstanceAdvisoryLock();
+
+  // Ensure the API instance lock is released if startup fails partway through
+  try {
+    return await buildAppWithDatabase(app, config, orchestrator, {
+      anthropicProvider,
+      googleProvider,
+      openaiProvider,
+      groqProvider,
+      apiInstanceLock,
+      skipAdvisoryLock: Boolean(options.skipAdvisoryLock),
+    });
+  } catch (err) {
+    if (apiInstanceLock) {
+      await apiInstanceLock.release().catch(() => {});
+    }
+    throw err;
+  }
+}
+
+async function buildAppWithDatabase(
+  app: FastifyInstance,
+  config: AppConfig,
+  orchestrator: AIOrchestrationService,
+  deps: {
+    anthropicProvider?: AnthropicProvider | undefined;
+    googleProvider?: GoogleGeminiProvider | undefined;
+    openaiProvider?: OpenAIProvider | undefined;
+    groqProvider?: GroqProvider | undefined;
+    apiInstanceLock: AdvisoryLockHandle | null;
+    skipAdvisoryLock: boolean;
+  }
+): Promise<FastifyInstance> {
+  const { anthropicProvider, googleProvider, openaiProvider, groqProvider, apiInstanceLock } = deps;
 
   // Health check with database connectivity
   app.get("/health", async () => {
@@ -171,6 +219,7 @@ export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
     orgService,
     gateway
   );
+  gateway.setSessionRepository(sessionService.getRepo());
   sessionService.setVersioningService(versioningService);
   await sessionService.loadFromDatabase();
 
@@ -309,8 +358,12 @@ export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
     complianceRepo
   );
 
-  // Start background periodic sweeps
-  if (config.NODE_ENV !== "test") {
+  // Start background periodic sweeps (acquire single-instance processor advisory locks in PG mode)
+  if (config.NODE_ENV !== "test" && process.env.VERCEL !== "1") {
+    if (!deps.skipAdvisoryLock) {
+      await expiryProcessor.acquireLock();
+      await retentionProcessor.acquireLock();
+    }
     expiryProcessor.start();
     retentionProcessor.start();
   }
@@ -318,6 +371,11 @@ export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
   app.addHook("onClose", async () => {
     expiryProcessor.stop();
     retentionProcessor.stop();
+    await expiryProcessor.releaseLock();
+    await retentionProcessor.releaseLock();
+    if (apiInstanceLock) {
+      await apiInstanceLock.release();
+    }
   });
 
   const runtimeProvisioningSecret =

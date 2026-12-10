@@ -9,7 +9,10 @@ import {
 import type { AIOrchestrationService } from "@ai-copilot/ai-core";
 import { AIProviderError } from "@ai-copilot/ai-core";
 import type { AppConfig } from "../config.js";
-import type { AIUsageGatewayService } from "../services/gateway.js";
+import {
+  AIBudgetExhaustedError,
+  type AIUsageGatewayService,
+} from "../services/gateway.js";
 import {
   type AssessmentSessionService,
   SessionExpiredError,
@@ -289,7 +292,7 @@ export const answersRoutes: FastifyPluginAsync<{
 
       try {
         if (gateway) {
-          reservationId = gateway.reserveBudget(
+          reservationId = await gateway.reserveBudgetAsync(
             effectiveSessionId,
             resolvedModelForBudget,
             {
@@ -316,13 +319,21 @@ export const answersRoutes: FastifyPluginAsync<{
         }
 
         if (gateway && reservationId) {
-          gateway.commitUsage(
+          const usageResult = await gateway.commitUsageAsync(
             effectiveSessionId,
             reservationId,
             response.model || resolvedModelForBudget,
             response.usage?.inputTokens ?? 250,
             response.usage?.outputTokens ?? 350
           );
+          if (sessionService) {
+            try {
+              sessionService.getSession(effectiveSessionId).consumedAiBudgetUsd =
+                usageResult.status.consumedBudgetUsd;
+            } catch {
+              // Practice / synthetic session not stored in sessionService
+            }
+          }
         } else if (gateway) {
           gateway.recordUsage(
             effectiveSessionId,
@@ -336,6 +347,13 @@ export const answersRoutes: FastifyPluginAsync<{
       } catch (err: unknown) {
         if (gateway && reservationId) {
           gateway.releaseReservation(effectiveSessionId, reservationId);
+        }
+
+        if (err instanceof AIBudgetExhaustedError) {
+          return reply.status(402).send({
+            error: "AI_BUDGET_EXHAUSTED",
+            message: err.message,
+          });
         }
 
         if (
