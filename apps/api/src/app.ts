@@ -76,9 +76,9 @@ export async function buildApp(
       config.NODE_ENV === "test"
         ? false
         : {
-            level: config.NODE_ENV === "production" ? "info" : "debug",
-            redact: ["req.headers.authorization", "*.apiKey", "*.token"],
-          },
+          level: config.NODE_ENV === "production" ? "info" : "debug",
+          redact: ["req.headers.authorization", "*.apiKey", "*.token"],
+        },
   });
 
   await app.register(cors, {
@@ -170,7 +170,7 @@ export async function buildApp(
     });
   } catch (err) {
     if (apiInstanceLock) {
-      await apiInstanceLock.release().catch(() => {});
+      await apiInstanceLock.release().catch(() => { });
     }
     throw err;
   }
@@ -210,6 +210,11 @@ async function buildAppWithDatabase(
 
   const authService = new AuthService(config.JWT_SECRET, orgService);
   const templateService = new AssessmentTemplateService();
+  templateService.configureFlagshipSource({
+    appEnv: config.APP_ENV,
+    nodeEnv: config.NODE_ENV,
+    flagshipSeedPath: config.FLAGSHIP_SEED_PATH,
+  });
   await templateService.loadFromDatabase();
 
   const versioningService = new AssessmentVersioningService();
@@ -232,15 +237,15 @@ async function buildAppWithDatabase(
     ...(config.RESEND_API_KEY ? { resendApiKey: config.RESEND_API_KEY } : {}),
     ...(config.SMTP_HOST
       ? {
-          smtpConfig: {
-            host: config.SMTP_HOST,
-            port: config.SMTP_PORT,
-            ...(config.SMTP_USER ? { user: config.SMTP_USER } : {}),
-            ...(config.SMTP_PASS ? { pass: config.SMTP_PASS } : {}),
-            secure: config.SMTP_SECURE,
-            from: config.EMAIL_FROM,
-          },
-        }
+        smtpConfig: {
+          host: config.SMTP_HOST,
+          port: config.SMTP_PORT,
+          ...(config.SMTP_USER ? { user: config.SMTP_USER } : {}),
+          ...(config.SMTP_PASS ? { pass: config.SMTP_PASS } : {}),
+          secure: config.SMTP_SECURE,
+          from: config.EMAIL_FROM,
+        },
+      }
       : {}),
   });
 
@@ -309,7 +314,7 @@ async function buildAppWithDatabase(
     queueTimeoutMs: config.RUNNER_QUEUE_TIMEOUT_MS,
     allowLocalFallback: config.NODE_ENV === "test",
   });
-  await runnerCoordinator.reclaimStaleJobs().catch(() => {});
+  await runnerCoordinator.reclaimStaleJobs().catch(() => { });
 
   submissionService.setInvitationService(invitationService);
   submissionService.setRunnerCoordinator(runnerCoordinator);

@@ -106,8 +106,12 @@ export const templatesRoutes: FastifyPluginAsync<{
       });
     }
 
-    const templates = templateService.listFlagshipTemplates();
-    return reply.status(200).send({ templates, total: templates.length });
+    const { templates, notice } = templateService.listFlagshipTemplatesWithNotice();
+    return reply.status(200).send({
+      templates,
+      total: templates.length,
+      ...(notice ? { notice } : {}),
+    });
   });
 
   // 2c. Import / Clone a Flagship Challenge into Organization's Assessment Studio

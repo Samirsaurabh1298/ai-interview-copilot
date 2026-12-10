@@ -62,6 +62,7 @@ const EnvSchema = z.object({
   PORT: z.coerce.number().default(4000),
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   APP_ENV: z.string().optional(),
+  FLAGSHIP_SEED_PATH: z.string().optional(),
   DEFAULT_AI_PROVIDER: z.enum(["openai", "anthropic", "google", "groq", "grok", "mock"]).default("groq"),
   DEFAULT_AI_MODEL: z.string().default("qwen/qwen3.8-27b"),
   OPENAI_API_KEY: z.string().optional(),

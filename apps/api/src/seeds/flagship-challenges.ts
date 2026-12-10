@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import type {
   AssessmentTemplate,
   PracticeChallenge,
@@ -1541,6 +1542,40 @@ func TestExecuteBoundedHandlesNonPositiveWorkers(t *testing.T) {
     rubricAnchors: buildStandardAnchors("Go channel lifecycle, nil channel deadlocks, and context cancellation"),
   },
 ];
+
+export function loadExternalFlagshipChallenges(seedPath: string): FlagshipChallengeSpec[] {
+  const rawContent = fs.readFileSync(seedPath, "utf8");
+  const parsed = JSON.parse(rawContent) as unknown;
+  const list = Array.isArray(parsed)
+    ? parsed
+    : parsed && typeof parsed === "object" && Array.isArray((parsed as { challenges?: unknown }).challenges)
+      ? (parsed as { challenges: unknown[] }).challenges
+      : null;
+
+  if (!list) {
+    throw new Error(
+      `Invalid FLAGSHIP_SEED_PATH catalog at '${seedPath}': expected a JSON array or { challenges: [...] }.`
+    );
+  }
+
+  for (const item of list) {
+    if (
+      !item ||
+      typeof item !== "object" ||
+      typeof (item as FlagshipChallengeSpec).id !== "string" ||
+      typeof (item as FlagshipChallengeSpec).slug !== "string" ||
+      typeof (item as FlagshipChallengeSpec).title !== "string" ||
+      !Array.isArray((item as FlagshipChallengeSpec).fileTree) ||
+      typeof (item as FlagshipChallengeSpec).verificationTestCode !== "string"
+    ) {
+      throw new Error(
+        `Invalid entry in FLAGSHIP_SEED_PATH catalog at '${seedPath}': each entry must include id, slug, title, fileTree, and verificationTestCode.`
+      );
+    }
+  }
+
+  return list as FlagshipChallengeSpec[];
+}
 
 export function toFlagshipTemplateSeed(
   spec: FlagshipChallengeSpec,

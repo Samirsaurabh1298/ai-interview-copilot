@@ -8,7 +8,9 @@ import {
 import { TemplateRepository } from "../repositories/template.repo.js";
 import {
   FLAGSHIP_CHALLENGES,
+  loadExternalFlagshipChallenges,
   toFlagshipTemplateSeed,
+  type FlagshipChallengeSpec,
 } from "../seeds/flagship-challenges.js";
 
 export class TemplateNotFoundError extends Error {
@@ -135,9 +137,27 @@ export class AssessmentTemplateService {
   // Key: orgId -> Map<templateId, AssessmentTemplate>
   private templatesByOrg = new Map<string, Map<string, AssessmentTemplate>>();
   private repo: TemplateRepository;
+  private appEnv: string | undefined;
+  private nodeEnv: string | undefined;
+  private flagshipSeedPath: string | undefined;
+  private externalFlagships: FlagshipChallengeSpec[] | null = null;
 
   constructor(repo?: TemplateRepository) {
     this.repo = repo ?? new TemplateRepository();
+  }
+
+  public configureFlagshipSource(opts: {
+    appEnv?: string | undefined;
+    nodeEnv?: string | undefined;
+    flagshipSeedPath?: string | undefined;
+  }): void {
+    this.appEnv = opts.appEnv;
+    this.nodeEnv = opts.nodeEnv;
+    const trimmedSeed = opts.flagshipSeedPath?.trim();
+    this.flagshipSeedPath = trimmedSeed ? trimmedSeed : undefined;
+    this.externalFlagships = this.flagshipSeedPath
+      ? loadExternalFlagshipChallenges(this.flagshipSeedPath)
+      : null;
   }
 
   public async loadFromDatabase(orgId?: string): Promise<void> {
@@ -418,10 +438,45 @@ export class AssessmentTemplateService {
     return template;
   }
 
+  private resolveHiringFlagshipCatalog(): {
+    specs: FlagshipChallengeSpec[];
+    notice?: string;
+  } {
+    if (this.externalFlagships !== null) {
+      return { specs: this.externalFlagships };
+    }
+
+    const normalizedAppEnv = (this.appEnv ?? process.env.APP_ENV ?? "").trim().toLowerCase();
+    const normalizedNodeEnv = (this.nodeEnv ?? process.env.NODE_ENV ?? "").trim().toLowerCase();
+    const isRestrictedEnv =
+      normalizedAppEnv === "pilot" ||
+      normalizedAppEnv === "production" ||
+      normalizedNodeEnv === "production";
+
+    if (isRestrictedEnv) {
+      return {
+        specs: [],
+        notice:
+          "Bundled flagship challenges are practice-only in pilot/production environments. Configure FLAGSHIP_SEED_PATH with an external secret-mounted catalog to enable hiring template cloning.",
+      };
+    }
+
+    return { specs: FLAGSHIP_CHALLENGES };
+  }
+
+  public listFlagshipTemplatesWithNotice(): {
+    templates: AssessmentTemplate[];
+    notice?: string;
+  } {
+    const { specs, notice } = this.resolveHiringFlagshipCatalog();
+    return {
+      templates: specs.map((spec) => toFlagshipTemplateSeed(spec, "flagship_catalog")),
+      ...(notice ? { notice } : {}),
+    };
+  }
+
   public listFlagshipTemplates(): AssessmentTemplate[] {
-    return FLAGSHIP_CHALLENGES.map((spec) =>
-      toFlagshipTemplateSeed(spec, "flagship_catalog")
-    );
+    return this.listFlagshipTemplatesWithNotice().templates;
   }
 
   public cloneFlagshipTemplate(
@@ -430,7 +485,8 @@ export class AssessmentTemplateService {
     memberId?: string
   ): AssessmentTemplate {
     const normalizedSlug = slug.toLowerCase().trim();
-    const spec = FLAGSHIP_CHALLENGES.find((c) => c.slug === normalizedSlug);
+    const { specs } = this.resolveHiringFlagshipCatalog();
+    const spec = specs.find((c) => c.slug === normalizedSlug);
     if (!spec) {
       throw new TemplateNotFoundError(
         `Flagship challenge '${slug}' not found in catalog`
