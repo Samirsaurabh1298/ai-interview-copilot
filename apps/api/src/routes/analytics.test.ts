@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll } from "vitest";
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { buildApp } from "../app.js";
 import { AuthService } from "../services/auth.js";
@@ -15,6 +15,10 @@ describe("AI Cost Analytics & Token Budget Forecasting (Task 20)", () => {
 
   let orgBetaId: string;
   let tokenBetaAdmin: string;
+
+  afterAll(async () => {
+    await app?.close();
+  });
 
   beforeAll(async () => {
     authService = new AuthService(jwtSecret);

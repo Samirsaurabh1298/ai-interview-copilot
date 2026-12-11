@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { buildApp } from "../app.js";
 import type { FastifyInstance } from "fastify";
 import { executeCodeInSandbox } from "@ai-copilot/code-runner";
@@ -18,6 +18,10 @@ describe("Screen Capture & Multimodal OCR Ingest Routes (Task 22)", () => {
     } as any);
     await app.ready();
     token = (await getSeededAcmeAuth(app)).token;
+  });
+
+  afterEach(async () => {
+    await app?.close();
   });
 
   it("rejects invalid request with missing imageBase64", async () => {

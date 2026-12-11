@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll } from "vitest";
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { buildApp } from "../app.js";
 import { AuthService } from "../services/auth.js";
@@ -17,6 +17,10 @@ describe("Enterprise ATS / HRIS Webhook Dispatcher (Task 19)", () => {
 
   let orgBetaId: string;
   let tokenBetaAdmin: string;
+
+  afterAll(async () => {
+    await app?.close();
+  });
 
   beforeAll(async () => {
     authService = new AuthService(jwtSecret);
@@ -314,7 +318,7 @@ describe("Enterprise ATS / HRIS Webhook Dispatcher (Task 19)", () => {
     it("dispatches event to subscribers, retries on 500 error, and succeeds with audit trail", async () => {
       const service = new WebhookService();
       const sub = await service.createSubscription({
-        organizationId: "org_dispatch_test",
+        organizationId: orgAlphaId,
         targetUrl: "https://mock-ats.com/webhooks",
         eventTypes: ["session.submitted"],
         format: "standard",
@@ -335,7 +339,7 @@ describe("Enterprise ATS / HRIS Webhook Dispatcher (Task 19)", () => {
         eventId: "evt_dispatch_retry_test",
         eventType: "session.submitted",
         timestamp: new Date(),
-        organizationId: "org_dispatch_test",
+        organizationId: orgAlphaId,
         data: {
           sessionId: "sess_retry_123",
           candidateEmail: "retry@test.com",
@@ -352,7 +356,7 @@ describe("Enterprise ATS / HRIS Webhook Dispatcher (Task 19)", () => {
       expect(log.statusCode).toBe(200);
 
       // Verify audit logs query
-      const retrievedLogs = service.listDeliveryLogs("org_dispatch_test");
+      const retrievedLogs = service.listDeliveryLogs(orgAlphaId);
       expect(retrievedLogs.length).toBe(1);
       expect(retrievedLogs[0].id).toBe(log.id);
     });

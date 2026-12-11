@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll } from "vitest";
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { buildApp } from "../app.js";
 import { AuthService } from "../services/auth.js";
@@ -16,6 +16,10 @@ describe("LOOP 10.0.2: Candidate-to-Company Authorization Boundary Verification"
   let sessionIdA: string;
   let sessionIdB: string;
   let templateId: string;
+
+  afterAll(async () => {
+    await app?.close();
+  });
 
   beforeAll(async () => {
     authService = new AuthService(jwtSecret);

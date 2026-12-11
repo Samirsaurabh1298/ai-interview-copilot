@@ -298,6 +298,27 @@ describe("Loop 15.1.0 C-4: Persistent AI Budget, Awaited Writes & Single-Instanc
     );
   });
 
+  it("honors test-only API_LOCK_KEY override in NODE_ENV=test and ignores it in production", async () => {
+    const { resolveApiInstanceAdvisoryLockKey, API_INSTANCE_ADVISORY_LOCK_KEY } = await import(
+      "../db/connection.js"
+    );
+    const prevNodeEnv = process.env.NODE_ENV;
+    const prevLockKey = process.env.API_LOCK_KEY;
+    try {
+      process.env.NODE_ENV = "test";
+      process.env.API_LOCK_KEY = "99123456";
+      expect(resolveApiInstanceAdvisoryLockKey()).toBe(99123456);
+
+      process.env.NODE_ENV = "production";
+      expect(resolveApiInstanceAdvisoryLockKey()).toBe(API_INSTANCE_ADVISORY_LOCK_KEY);
+    } finally {
+      if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = prevNodeEnv;
+      if (prevLockKey === undefined) delete process.env.API_LOCK_KEY;
+      else process.env.API_LOCK_KEY = prevLockKey;
+    }
+  });
+
   it.skipIf(!process.env.DATABASE_URL || !process.env.DATABASE_URL.startsWith("postgres"))(
     "enforces real PostgreSQL advisory lock across competing buildApp instances",
     async () => {

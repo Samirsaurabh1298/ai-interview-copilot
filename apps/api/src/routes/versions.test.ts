@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { buildApp } from "../app.js";
 import type { FastifyInstance } from "fastify";
 import type { AppConfig } from "../config.js";
@@ -17,6 +17,10 @@ describe("Assessment Versioning Routes (Task 9)", () => {
   beforeEach(async () => {
     app = await buildApp(testConfig);
     await app.ready();
+  });
+
+  afterEach(async () => {
+    await app?.close();
   });
 
   it("publishes an immutable version and computes canonical SHA-256 fingerprint", async () => {

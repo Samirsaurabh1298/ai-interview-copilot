@@ -619,6 +619,22 @@ export const RETENTION_PROCESSOR_ADVISORY_LOCK_KEY = 42151003;
 export const SINGLE_INSTANCE_LOCK_ERROR_MESSAGE =
   "Another API instance holds the lock. This build supports exactly one API instance; see Loop 16.";
 
+/**
+ * Resolves the advisory lock key for this API instance.
+ * Allows isolated test files (`NODE_ENV === "test"`) to override `API_LOCK_KEY`
+ * so parallel/sequential test databases never contend on one cluster-wide lock key.
+ * Ignored in non-test environments.
+ */
+export function resolveApiInstanceAdvisoryLockKey(): number {
+  if (process.env.NODE_ENV === "test" && process.env.API_LOCK_KEY) {
+    const parsed = Number.parseInt(process.env.API_LOCK_KEY, 10);
+    if (Number.isSafeInteger(parsed) && parsed > 0) {
+      return parsed;
+    }
+  }
+  return API_INSTANCE_ADVISORY_LOCK_KEY;
+}
+
 export interface AdvisoryLockHandle {
   release: () => Promise<void>;
 }
@@ -683,7 +699,7 @@ export async function acquireSingleInstanceAdvisoryLock(
   if (!effectivePool) {
     return null;
   }
-  return acquireAdvisoryLock(effectivePool, API_INSTANCE_ADVISORY_LOCK_KEY);
+  return acquireAdvisoryLock(effectivePool, resolveApiInstanceAdvisoryLockKey());
 }
 
 /**

@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll } from "vitest";
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { buildApp } from "../app.js";
 import { AuthService } from "../services/auth.js";
@@ -14,6 +14,10 @@ describe("LOOP 10.0.2: Session Pause/Resume Policy and Audit Trail Verification"
   let candidateToken: string;
   let templateId: string;
   let sessionId: string;
+
+  afterAll(async () => {
+    await app?.close();
+  });
 
   beforeAll(async () => {
     authService = new AuthService(jwtSecret);

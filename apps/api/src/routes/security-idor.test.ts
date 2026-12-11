@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, beforeEach } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { buildApp } from "../app.js";
 import { AuthService } from "../services/auth.js";
@@ -27,6 +27,10 @@ describe("Adversarial Multi-Tenant Security & IDOR Attack Suite", () => {
   let betaSessionId: string;
   let betaInvitationId: string;
   let tokenCandidateBeta: string;
+
+  afterAll(async () => {
+    await app?.close();
+  });
 
   beforeAll(async () => {
     authService = new AuthService(jwtSecret);
