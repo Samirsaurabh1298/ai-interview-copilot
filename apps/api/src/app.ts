@@ -390,8 +390,8 @@ async function buildAppWithDatabase(
       : process.env.ADMIN_PROVISIONING_SECRET);
 
   if (config.NODE_ENV !== "production" && config.APP_ENV !== "pilot") {
-    // Seed default local/test organization cleanly so /auth/token & tests can authenticate without GET /organizations
-    orgService.listOrganizations();
+    // Seed default local/test organization cleanly in order (org row before invited members)
+    await orgService.seedDefaultOrganizationsAsync();
   }
 
   app.decorate("orgService", orgService);

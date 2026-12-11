@@ -25,6 +25,22 @@ export class CalibrationRepository {
     return evaluation;
   }
 
+  public async update(evaluation: ReviewerEvaluation): Promise<ReviewerEvaluation> {
+    const db = await this.dbProvider();
+    await db
+      .update(reviewerEvaluations)
+      .set({
+        reviewerName: evaluation.reviewerName,
+        scores: evaluation.scores,
+        weightedTotalScore: evaluation.weightedTotalScore.toFixed(2),
+        recommendation: evaluation.recommendation,
+        summaryRationale: evaluation.summaryRationale,
+        updatedAt: evaluation.updatedAt,
+      })
+      .where(eq(reviewerEvaluations.id, evaluation.id));
+    return evaluation;
+  }
+
   public async listBySession(sessionId: string): Promise<ReviewerEvaluation[]> {
     const db = await this.dbProvider();
     const rows = await db

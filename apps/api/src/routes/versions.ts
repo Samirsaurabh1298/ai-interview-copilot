@@ -54,7 +54,7 @@ export const versionsRoutes: FastifyPluginAsync<{
         });
       }
 
-      const version = versioningService.publishVersion(parse.data, templateService);
+      const version = await versioningService.publishVersion(parse.data, templateService);
       return reply.status(201).send(version);
     } catch (err) {
       if (err instanceof TenantAccessDeniedError || err instanceof AuthorizationError) {

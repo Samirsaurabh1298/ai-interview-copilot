@@ -3,7 +3,7 @@ import {
   IngestEventsRequestSchema,
   type AuthUserContext,
 } from "@ai-copilot/contracts";
-import type { SessionEventsService } from "../services/session-events.js";
+import { SessionEventsInvalidSequenceError, type SessionEventsService } from "../services/session-events.js";
 import type { AssessmentSessionService } from "../services/session.js";
 import type { AuthService } from "../services/auth.js";
 import {
@@ -47,7 +47,7 @@ export const sessionEventsRoutes: FastifyPluginAsync<{
         });
       }
 
-      const result = eventsService.ingestEvents(sessionId, parse.data);
+      const result = await eventsService.ingestEvents(sessionId, parse.data);
       return reply.status(201).send(result);
     } catch (err: unknown) {
       if (err instanceof SessionNotFoundError) {
@@ -59,8 +59,10 @@ export const sessionEventsRoutes: FastifyPluginAsync<{
       if (isTenantOrAuthForbiddenError(err)) {
         return reply.status(403).send({ error: "FORBIDDEN", message: err instanceof Error ? err.message : "Forbidden" });
       }
-      const message = err instanceof Error ? err.message : "Failed to ingest session events";
-      return reply.status(400).send({ error: "EVENT_INGESTION_FAILED", message });
+      if (err instanceof SessionEventsInvalidSequenceError) {
+        return reply.status(400).send({ error: "EVENT_INGESTION_FAILED", message: err.message });
+      }
+      throw err;
     }
   });
 

@@ -62,7 +62,7 @@ export class OrganizationService {
 
   public async flush(): Promise<void> {
     if (this.pendingWrites.size === 0) return;
-    await Promise.allSettled(Array.from(this.pendingWrites));
+    await Promise.all(Array.from(this.pendingWrites));
   }
 
   public async loadFromDatabase(): Promise<void> {
@@ -136,11 +136,7 @@ export class OrganizationService {
     orgMembers.set(ownerMemberId, ownerMember);
     this.membersByOrg.set(orgId, orgMembers);
 
-    this.trackWrite(
-      this.repo.create(organization, ownerMember).catch((err) => {
-        console.error("[OrganizationService] DB persistence error:", err);
-      })
-    );
+    this.trackWrite(this.repo.create(organization, ownerMember));
 
     return { organization, ownerMember };
   }
@@ -150,8 +146,15 @@ export class OrganizationService {
     ownerMember: OrganizationMember;
   }> {
     const res = this.createOrganization(req);
-    await this.flush();
-    return res;
+    try {
+      await this.flush();
+      return res;
+    } catch (err) {
+      this.organizations.delete(res.organization.id);
+      this.orgIdBySlug.delete(res.organization.slug);
+      this.membersByOrg.delete(res.organization.id);
+      throw err;
+    }
   }
 
   public async updateRetentionDaysAsync(
@@ -182,9 +185,9 @@ export class OrganizationService {
     return this.organizations.get(orgId);
   }
 
-  public listOrganizations(): Organization[] {
+  public async seedDefaultOrganizationsAsync(): Promise<Organization[]> {
     if (this.organizations.size === 0) {
-      const { organization } = this.createOrganization({
+      const { organization } = await this.createOrganizationAsync({
         name: "Acme Corp (Engineering)",
         slug: "acme-corp",
         plan: "enterprise",
@@ -192,22 +195,28 @@ export class OrganizationService {
         ownerName: "Engineering Hiring Lead",
       });
 
-      // Seed team members across RBAC roles
-      this.inviteMember(organization.id, {
+      await this.inviteMemberAsync(organization.id, {
         name: "Devon Vance (Platform Lead)",
         email: "devon@acme.corp",
         role: "admin",
       });
-      this.inviteMember(organization.id, {
+      await this.inviteMemberAsync(organization.id, {
         name: "Priya Sharma (Staff Interviewer)",
         email: "priya@acme.corp",
         role: "interviewer",
       });
-      this.inviteMember(organization.id, {
+      await this.inviteMemberAsync(organization.id, {
         name: "Marcus Chen (Code Reviewer)",
         email: "marcus@acme.corp",
         role: "reviewer",
       });
+    }
+    return Array.from(this.organizations.values());
+  }
+
+  public listOrganizations(): Organization[] {
+    if (this.organizations.size === 0) {
+      this.trackWrite(this.seedDefaultOrganizationsAsync());
     }
     return Array.from(this.organizations.values());
   }
@@ -254,11 +263,7 @@ export class OrganizationService {
     orgMembers.set(memberId, member);
     this.membersByOrg.set(orgId, orgMembers);
 
-    this.trackWrite(
-      this.repo.addMember(member).catch((err) => {
-        console.error("[OrganizationService] DB member persistence error:", err);
-      })
-    );
+    this.trackWrite(this.repo.addMember(member));
 
     return member;
   }
@@ -269,8 +274,13 @@ export class OrganizationService {
     invitedByMemberId?: string
   ): Promise<OrganizationMember> {
     const member = this.inviteMember(orgId, req, invitedByMemberId);
-    await this.flush();
-    return member;
+    try {
+      await this.flush();
+      return member;
+    } catch (err) {
+      this.membersByOrg.get(orgId)?.delete(member.id);
+      throw err;
+    }
   }
 
   public listMembers(orgId: string): OrganizationMember[] {
@@ -353,15 +363,15 @@ export class OrganizationService {
       }
     }
 
+    const prevRole = member.role;
+    const prevTokenVersion = member.tokenVersion;
+    const prevUpdatedAt = member.updatedAt;
+
     member.role = newRole;
     member.tokenVersion = (member.tokenVersion ?? 1) + 1;
     member.updatedAt = new Date();
 
-    this.trackWrite(
-      this.repo.updateMemberRole(orgId, memberId, newRole).catch((err) => {
-        console.error("[OrganizationService] DB member role update error:", err);
-      })
-    );
+    this.trackWrite(this.repo.updateMemberRole(orgId, memberId, newRole));
 
     return member;
   }
@@ -371,9 +381,23 @@ export class OrganizationService {
     memberId: string,
     newRole: MembershipRole
   ): Promise<OrganizationMember> {
+    const orgMembers = this.membersByOrg.get(orgId);
+    const existing = orgMembers?.get(memberId);
+    const prevRole = existing?.role;
+    const prevTokenVersion = existing?.tokenVersion;
+    const prevUpdatedAt = existing?.updatedAt;
     const updated = this.updateMemberRole(orgId, memberId, newRole);
-    await this.flush();
-    return updated;
+    try {
+      await this.flush();
+      return updated;
+    } catch (err) {
+      if (existing && prevRole !== undefined && prevUpdatedAt !== undefined) {
+        existing.role = prevRole;
+        existing.tokenVersion = prevTokenVersion ?? 1;
+        existing.updatedAt = prevUpdatedAt;
+      }
+      throw err;
+    }
   }
 
   public removeMember(orgId: string, memberId: string): void {
@@ -402,16 +426,21 @@ export class OrganizationService {
 
     orgMembers.delete(memberId);
 
-    this.trackWrite(
-      this.repo.removeMember(orgId, memberId).catch((err) => {
-        console.error("[OrganizationService] DB member removal error:", err);
-      })
-    );
+    this.trackWrite(this.repo.removeMember(orgId, memberId));
   }
 
   public async removeMemberAsync(orgId: string, memberId: string): Promise<void> {
+    const orgMembers = this.membersByOrg.get(orgId);
+    const snapshot = orgMembers?.get(memberId);
     this.removeMember(orgId, memberId);
-    await this.flush();
+    try {
+      await this.flush();
+    } catch (err) {
+      if (snapshot && orgMembers) {
+        orgMembers.set(memberId, snapshot);
+      }
+      throw err;
+    }
   }
 
   private generateSlug(name: string): string {

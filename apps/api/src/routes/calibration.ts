@@ -65,8 +65,13 @@ export const calibrationRoutes: FastifyPluginAsync<{
       if (err instanceof SessionNotFoundError || (err instanceof Error && err.name === "SessionNotFoundError")) {
         return reply.status(404).send({ error: "SESSION_NOT_FOUND", message: err instanceof Error ? err.message : "Session not found" });
       }
-      const message = err instanceof Error ? err.message : "Failed to submit evaluation";
-      return reply.status(400).send({ error: "EVALUATION_SUBMISSION_FAILED", message });
+      if (err instanceof Error && err.message.startsWith("Assessment session not found")) {
+        return reply.status(404).send({ error: "SESSION_NOT_FOUND", message: err.message });
+      }
+      if (err instanceof Error && err.message.startsWith("Invalid")) {
+        return reply.status(400).send({ error: "EVALUATION_SUBMISSION_FAILED", message: err.message });
+      }
+      throw err;
     }
   });
 

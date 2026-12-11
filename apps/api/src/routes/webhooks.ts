@@ -59,7 +59,7 @@ export const webhooksRoutes: FastifyPluginAsync<{
         });
       }
 
-      const subscription = webhookService.createSubscription(parse.data);
+      const subscription = await webhookService.createSubscription(parse.data);
       return reply.status(201).send(subscription);
     } catch (err: unknown) {
       if (isTenantOrAuthForbiddenError(err)) {
@@ -68,8 +68,10 @@ export const webhooksRoutes: FastifyPluginAsync<{
           message: err instanceof Error ? err.message : "Forbidden",
         });
       }
-      const message = err instanceof Error ? err.message : "Failed to create webhook subscription";
-      return reply.status(400).send({ error: "SUBSCRIPTION_CREATION_FAILED", message });
+      if (err instanceof Error && err.message.includes("not found")) {
+        return reply.status(400).send({ error: "SUBSCRIPTION_CREATION_FAILED", message: err.message });
+      }
+      throw err;
     }
   });
 
@@ -104,7 +106,7 @@ export const webhooksRoutes: FastifyPluginAsync<{
         request as { auth?: AuthUserContext; query?: unknown },
         true
       );
-      const deleted = webhookService.deleteSubscription(orgId, subscriptionId);
+      const deleted = await webhookService.deleteSubscription(orgId, subscriptionId);
       if (!deleted) {
         return reply.status(404).send({
           error: "NOT_FOUND",

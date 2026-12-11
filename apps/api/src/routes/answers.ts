@@ -61,11 +61,11 @@ export const answersRoutes: FastifyPluginAsync<{
       const auth = (request as { auth?: AuthUserContext }).auth;
       const query = request.query as
         | {
-            provider?: string;
-            model?: string;
-            sessionId?: string;
-            taskId?: string;
-          }
+          provider?: string;
+          model?: string;
+          sessionId?: string;
+          taskId?: string;
+        }
         | undefined;
 
       // 1. Strict Identity & Session Binding (NO cross-session IDOR or unauthenticated generation)
@@ -113,7 +113,7 @@ export const answersRoutes: FastifyPluginAsync<{
           if (authService && auth) {
             authService.assertTenantAccess(auth, session.organizationId);
           }
-          sessionService.assertCanInvokeAI(effectiveSessionId);
+          await sessionService.assertCanInvokeAIAsync(effectiveSessionId);
         } catch (err: unknown) {
           if (isTenantOrAuthForbiddenError(err)) {
             return reply.status(403).send({

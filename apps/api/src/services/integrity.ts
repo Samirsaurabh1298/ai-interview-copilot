@@ -121,7 +121,7 @@ export class IntegrityService {
     const saved = await this.proctorIncidentRepo.create(incident);
 
     // Also record as a session event for audit continuity
-    this.sessionEventsService.recordEventDirect(
+    await this.sessionEventsService.recordEventDirect(
       sessionId,
       "proctor_flag",
       {

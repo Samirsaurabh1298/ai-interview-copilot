@@ -24,18 +24,16 @@ export class UsageLedgerService {
     }
   }
 
-  public recordUsage(event: Omit<UsageEventRecord, "id" | "createdAt">): UsageEventRecord {
+  public async recordUsage(event: Omit<UsageEventRecord, "id" | "createdAt">): Promise<UsageEventRecord> {
     const record: UsageEventRecord = {
       ...event,
       id: `usage_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
       createdAt: new Date(),
     };
-    this.events.push(record);
 
-    // Durable write-through to PostgreSQL
-    this.repo.record(record).catch((err) => {
-      console.error("[UsageLedgerService] DB usage record error:", err);
-    });
+    // Durable write-through to PostgreSQL before keeping in memory ledger
+    await this.repo.record(record);
+    this.events.push(record);
 
     return record;
   }

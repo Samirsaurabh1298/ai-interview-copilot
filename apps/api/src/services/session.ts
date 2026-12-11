@@ -188,7 +188,7 @@ export class AssessmentSessionService {
     this.gateway.initializeSession(sessionId, toolPolicy, startedAt, 0);
 
     if (accommodationApplied) {
-      this.eventsService?.recordEventDirect(sessionId, "accommodation_applied", {
+      await this.eventsService?.recordEventDirect(sessionId, "accommodation_applied", {
         accommodation_applied: true,
         accommodationMultiplier,
         baseDurationMinutes,
@@ -210,8 +210,8 @@ export class AssessmentSessionService {
     return session;
   }
 
-  public heartbeat(sessionId: string): SessionHeartbeatResponse {
-    const session = this.getSession(sessionId);
+  public async heartbeat(sessionId: string): Promise<SessionHeartbeatResponse> {
+    const session = await this.getSessionAsync(sessionId);
     const now = Date.now();
     const isPaused = session.status === SessionState.PAUSED;
     const isSubmitted = session.status === SessionState.SUBMITTED;
@@ -259,6 +259,85 @@ export class AssessmentSessionService {
     };
   }
 
+  public async getSessionAsync(sessionId: string): Promise<AssessmentSession> {
+    const session = this.sessions.get(sessionId);
+    if (!session) {
+      throw new SessionNotFoundError(`Session '${sessionId}' not found`);
+    }
+    await this.checkAndUpdateExpirationAsync(session);
+    return session;
+  }
+
+  public async assertCanCodeAsync(sessionId: string): Promise<AssessmentSession> {
+    const session = await this.getSessionAsync(sessionId);
+
+    if (session.status === SessionState.PAUSED) {
+      throw new SessionInvalidStateError("Workspace is temporarily locked: assessment session has been paused by the proctor");
+    }
+
+    if (session.status === SessionState.SUBMITTED) {
+      throw new SessionInvalidStateError("Cannot modify workspace: candidate assessment is already submitted");
+    }
+
+    if (session.status === SessionState.TERMINATED) {
+      throw new SessionInvalidStateError("Cannot modify workspace: candidate session was terminated");
+    }
+
+    if (session.status === SessionState.FINALIZING) {
+      throw new SessionInvalidStateError("Workspace is locked: assessment finalization is currently in progress.");
+    }
+
+    if (session.status === SessionState.GRACE_PERIOD) {
+      throw new SessionExpiredError("Assessment duration has elapsed. Workspace modifications are locked during grace period.");
+    }
+
+    if (session.status !== SessionState.ACTIVE) {
+      throw new SessionInvalidStateError(`Cannot modify workspace: session status is '${session.status}'`);
+    }
+
+    const now = Date.now();
+    const expiresAtMs = new Date(session.expiresAt).getTime();
+
+    if (now > expiresAtMs) {
+      const res = await this.repo.atomicTransitionState(session.id, [SessionState.ACTIVE], SessionState.GRACE_PERIOD);
+      session.status = SessionState.GRACE_PERIOD;
+      session.stateVersion = res.session?.stateVersion ?? (session.stateVersion || 1) + 1;
+      throw new SessionExpiredError("Assessment duration has elapsed. Workspace modifications are locked.");
+    }
+
+    return session;
+  }
+
+  public async assertCanInvokeAIAsync(sessionId: string): Promise<AssessmentSession> {
+    const session = await this.getSessionAsync(sessionId);
+
+    if (session.status === SessionState.PAUSED) {
+      throw new SessionInvalidStateError("AI assistance is temporarily unavailable: session has been paused by the proctor");
+    }
+
+    if (session.status === SessionState.GRACE_PERIOD) {
+      throw new SessionExpiredError("Assessment editing deadline has elapsed. AI invocations are prohibited during grace period.");
+    }
+
+    if (session.status === SessionState.FINALIZING) {
+      throw new SessionInvalidStateError("AI assistance unavailable: session is finalizing");
+    }
+
+    if (session.status !== SessionState.ACTIVE) {
+      throw new SessionInvalidStateError(`AI assistance unavailable: session status is '${session.status}'`);
+    }
+
+    const now = Date.now();
+    if (now > new Date(session.expiresAt).getTime()) {
+      const res = await this.repo.atomicTransitionState(session.id, [SessionState.ACTIVE], SessionState.GRACE_PERIOD);
+      session.status = SessionState.GRACE_PERIOD;
+      session.stateVersion = res.session?.stateVersion ?? (session.stateVersion || 1) + 1;
+      throw new SessionExpiredError("Assessment session duration has elapsed. AI invocations are prohibited.");
+    }
+
+    return session;
+  }
+
   public assertCanCode(sessionId: string): AssessmentSession {
     const session = this.getSession(sessionId);
 
@@ -292,7 +371,6 @@ export class AssessmentSessionService {
     if (now > expiresAtMs) {
       session.status = SessionState.GRACE_PERIOD;
       session.stateVersion = (session.stateVersion || 1) + 1;
-      this.repo.atomicTransitionState(session.id, [SessionState.ACTIVE], SessionState.GRACE_PERIOD).catch(() => { });
       throw new SessionExpiredError("Assessment duration has elapsed. Workspace modifications are locked.");
     }
 
@@ -322,7 +400,6 @@ export class AssessmentSessionService {
     if (now > new Date(session.expiresAt).getTime()) {
       session.status = SessionState.GRACE_PERIOD;
       session.stateVersion = (session.stateVersion || 1) + 1;
-      this.repo.atomicTransitionState(session.id, [SessionState.ACTIVE], SessionState.GRACE_PERIOD).catch(() => { });
       throw new SessionExpiredError("Assessment session duration has elapsed. AI invocations are prohibited.");
     }
 
@@ -333,7 +410,7 @@ export class AssessmentSessionService {
     sessionId: string,
     req: UpdateWorkspaceRequest
   ): Promise<AssessmentSession> {
-    const session = this.assertCanCode(sessionId);
+    const session = await this.assertCanCodeAsync(sessionId);
     const now = new Date();
 
     const nextRevision = (session.lastPersistedRevision ?? 0) + 1;
@@ -369,7 +446,7 @@ export class AssessmentSessionService {
     sessionId: string,
     req: UpdateWorkspaceRequest
   ): Promise<AssessmentSession> {
-    const session = this.assertCanCode(sessionId);
+    const session = await this.assertCanCodeAsync(sessionId);
 
     const result = await this.repo.saveAutosaveMutationTransactional({
       sessionId,
@@ -473,7 +550,7 @@ export class AssessmentSessionService {
     session.updatedAt = now;
 
     // Record server-authoritative audit trail event
-    this.eventsService?.recordEventDirect(sessionId, "session_paused", {
+    await this.eventsService?.recordEventDirect(sessionId, "session_paused", {
       reason: session.pauseReason,
       pausedAt: now.toISOString(),
       initiatedBy: initiatedBy || "proctor",
@@ -535,7 +612,7 @@ export class AssessmentSessionService {
     session.updatedAt = new Date();
 
     // Record server-authoritative audit trail event
-    this.eventsService?.recordEventDirect(sessionId, "session_resumed", {
+    await this.eventsService?.recordEventDirect(sessionId, "session_resumed", {
       resumedAt: new Date(now).toISOString(),
       pauseDurationMs,
       totalPausedMs: session.totalPausedMs,
@@ -589,7 +666,7 @@ export class AssessmentSessionService {
     session.terminationReason = reason;
     session.updatedAt = new Date();
 
-    this.eventsService?.recordEventDirect(sessionId, "session_terminated", {
+    await this.eventsService?.recordEventDirect(sessionId, "session_terminated", {
       reason,
       terminatedAt: new Date().toISOString(),
       initiatedBy: initiatedBy || "proctor",
@@ -634,7 +711,7 @@ export class AssessmentSessionService {
     });
 
     if (previousTaskId !== taskId) {
-      this.eventsService?.recordEventDirect(sessionId, "task_switched", {
+      await this.eventsService?.recordEventDirect(sessionId, "task_switched", {
         fromTaskId: previousTaskId ?? null,
         toTaskId: taskId,
       });
@@ -735,6 +812,22 @@ export class AssessmentSessionService {
     return list.sort((a, b) => new Date(b.startedAt).getTime() - new Date(a.startedAt).getTime());
   }
 
+  private async checkAndUpdateExpirationAsync(session: AssessmentSession): Promise<void> {
+    if (session.status === SessionState.ACTIVE) {
+      const now = Date.now();
+      const expiresAtMs = new Date(session.expiresAt).getTime();
+      if (now > expiresAtMs) {
+        const res = await this.repo.atomicTransitionState(
+          session.id,
+          [SessionState.ACTIVE],
+          SessionState.GRACE_PERIOD
+        );
+        session.status = SessionState.GRACE_PERIOD;
+        session.stateVersion = res.session?.stateVersion ?? (session.stateVersion || 1) + 1;
+      }
+    }
+  }
+
   private checkAndUpdateExpiration(session: AssessmentSession): void {
     if (session.status === SessionState.ACTIVE) {
       const now = Date.now();
@@ -742,9 +835,6 @@ export class AssessmentSessionService {
       if (now > expiresAtMs) {
         session.status = SessionState.GRACE_PERIOD;
         session.stateVersion = (session.stateVersion || 1) + 1;
-        this.repo.atomicTransitionState(session.id, [SessionState.ACTIVE], SessionState.GRACE_PERIOD).catch((err) => {
-          console.error(`[AssessmentSessionService] Expiration transition error for ${session.id}:`, err);
-        });
       }
     }
   }

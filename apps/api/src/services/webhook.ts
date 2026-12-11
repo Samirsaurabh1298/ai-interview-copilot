@@ -59,7 +59,9 @@ export class WebhookService {
   // Subscription CRUD
   // ==============================================================================
 
-  public createSubscription(req: CreateWebhookSubscriptionRequest): WebhookSubscription {
+  public async createSubscription(
+    req: CreateWebhookSubscriptionRequest
+  ): Promise<WebhookSubscription> {
     if (this.orgService) {
       const org = this.orgService.getOrganizationById(req.organizationId);
       if (!org) {
@@ -84,17 +86,15 @@ export class WebhookService {
       updatedAt: now,
     };
 
+    // Durable write-through to PostgreSQL before keeping in memory
+    await this.repo.create(subscription);
+
     this.subscriptionsById.set(id, subscription);
 
     if (!this.subscriptionsByOrg.has(req.organizationId)) {
       this.subscriptionsByOrg.set(req.organizationId, new Set());
     }
     this.subscriptionsByOrg.get(req.organizationId)!.add(id);
-
-    // Durable write-through to PostgreSQL
-    this.repo.create(subscription).catch((err) => {
-      console.error("[WebhookService] DB subscription create error:", err);
-    });
 
     return subscription;
   }
@@ -121,19 +121,17 @@ export class WebhookService {
     return sub;
   }
 
-  public deleteSubscription(orgId: string, subscriptionId: string): boolean {
+  public async deleteSubscription(orgId: string, subscriptionId: string): Promise<boolean> {
     const sub = this.subscriptionsById.get(subscriptionId);
     if (!sub || sub.organizationId !== orgId) {
       return false;
     }
 
+    // Durable delete in PostgreSQL before evicting cache
+    await this.repo.delete(subscriptionId);
+
     this.subscriptionsById.delete(subscriptionId);
     this.subscriptionsByOrg.get(orgId)?.delete(subscriptionId);
-
-    // Durable delete in PostgreSQL
-    this.repo.delete(subscriptionId).catch((err) => {
-      console.error("[WebhookService] DB subscription delete error:", err);
-    });
 
     return true;
   }

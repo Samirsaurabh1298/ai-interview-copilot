@@ -50,7 +50,7 @@ export const templatesRoutes: FastifyPluginAsync<{
         });
       }
 
-      const template = templateService.createTemplate(parse.data);
+      const template = await templateService.createTemplateAsync(parse.data);
       return reply.status(201).send(template);
     } catch (err) {
       if (isTenantOrAuthForbiddenError(err)) {
@@ -138,7 +138,7 @@ export const templatesRoutes: FastifyPluginAsync<{
         });
       }
 
-      const cloned = templateService.cloneFlagshipTemplate(orgId, slug, auth.memberId);
+      const cloned = await templateService.cloneFlagshipTemplateAsync(orgId, slug, auth.memberId);
       return reply.status(201).send(cloned);
     } catch (err) {
       if (isTenantOrAuthForbiddenError(err)) {
@@ -216,7 +216,7 @@ export const templatesRoutes: FastifyPluginAsync<{
         });
       }
 
-      const updated = templateService.updateTemplate(orgId, templateId, parse.data);
+      const updated = await templateService.updateTemplateAsync(orgId, templateId, parse.data);
       return reply.status(200).send(updated);
     } catch (err) {
       if (isTenantOrAuthForbiddenError(err)) {
@@ -258,7 +258,7 @@ export const templatesRoutes: FastifyPluginAsync<{
         });
       }
 
-      const published = templateService.publishTemplate(orgId, templateId);
+      const published = await templateService.publishTemplateAsync(orgId, templateId);
       return reply.status(200).send(published);
     } catch (err) {
       if (isTenantOrAuthForbiddenError(err)) {

@@ -30,6 +30,10 @@ export class AssessmentVersioningService {
     this.repo = repo ?? new VersioningRepository();
   }
 
+  public getRepo(): VersioningRepository {
+    return this.repo;
+  }
+
   public async loadFromDatabase(templateId?: string): Promise<void> {
     try {
       const versions = templateId
@@ -94,11 +98,11 @@ export class AssessmentVersioningService {
       .digest("hex");
   }
 
-  public publishVersion(
+  public async publishVersion(
     req: PublishVersionRequest,
     templateService: AssessmentTemplateService,
     memberId?: string
-  ): AssessmentVersion {
+  ): Promise<AssessmentVersion> {
     const template = templateService.getTemplateById(req.organizationId, req.templateId);
     if (!template) {
       throw new VersionNotFoundError(
@@ -158,18 +162,16 @@ export class AssessmentVersioningService {
     Object.freeze(version.snapshot.rubricDimensionWeights);
     Object.freeze(version);
 
+    // Durable write-through to PostgreSQL (propagate errors cleanly before mutating memory)
+    await this.repo.create(version);
+
     this.versionsById.set(versionId, version);
 
     existingVersions.push(version);
     this.versionsByTemplateId.set(req.templateId, existingVersions);
 
-    // Durable write-through to PostgreSQL
-    this.repo.create(version).catch((err) => {
-      console.error("[AssessmentVersioningService] DB version persistence error:", err);
-    });
-
     // Update parent template status to published
-    templateService.publishTemplate(req.organizationId, req.templateId);
+    await templateService.publishTemplateAsync(req.organizationId, req.templateId);
 
     return version;
   }

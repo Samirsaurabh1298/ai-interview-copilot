@@ -313,7 +313,7 @@ describe("Enterprise ATS / HRIS Webhook Dispatcher (Task 19)", () => {
   describe("Dispatcher Engine & Retry Backoff", () => {
     it("dispatches event to subscribers, retries on 500 error, and succeeds with audit trail", async () => {
       const service = new WebhookService();
-      const sub = service.createSubscription({
+      const sub = await service.createSubscription({
         organizationId: "org_dispatch_test",
         targetUrl: "https://mock-ats.com/webhooks",
         eventTypes: ["session.submitted"],

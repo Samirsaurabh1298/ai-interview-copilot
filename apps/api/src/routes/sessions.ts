@@ -123,7 +123,7 @@ export const sessionsRoutes: FastifyPluginAsync<{
         authService.assertTenantAccess(auth, session.organizationId);
         authService.assertSessionAccess(auth, sessionId);
       }
-      const heartbeat = sessionService.heartbeat(sessionId);
+      const heartbeat = await sessionService.heartbeat(sessionId);
       return reply.status(200).send(heartbeat);
     } catch (err: unknown) {
       if (err instanceof SessionNotFoundError) {

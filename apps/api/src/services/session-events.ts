@@ -26,6 +26,10 @@ export class SessionEventsService {
     this.repo = repo ?? new SessionEventsRepository();
   }
 
+  public getRepo(): SessionEventsRepository {
+    return this.repo;
+  }
+
   public async loadFromDatabase(sessionId: string): Promise<void> {
     try {
       const events = await this.repo.listBySession(sessionId);
@@ -35,15 +39,17 @@ export class SessionEventsService {
     }
   }
 
-  public ingestEvents(
+  public async ingestEvents(
     sessionId: string,
     req: IngestEventsRequest
-  ): IngestEventsResponse {
+  ): Promise<IngestEventsResponse> {
     if (this.sessionService) {
       // Verify session exists and is active/valid
       const session = this.sessionService.getSession(sessionId);
       if (session.status === "TERMINATED") {
-        throw new Error("Cannot record events: Assessment session has been terminated");
+        throw new SessionEventsInvalidSequenceError(
+          "Cannot record events: Assessment session has been terminated"
+        );
       }
     }
 
@@ -54,6 +60,7 @@ export class SessionEventsService {
     }
 
     let acceptedCount = 0;
+    const newlyCreated: SessionEvent[] = [];
     const existingSeq = new Set(sessionEvents.map((e) => e.sequenceNumber));
 
     // Sort incoming batch by sequenceNumber ascending
@@ -77,6 +84,7 @@ export class SessionEventsService {
       };
 
       sessionEvents.push(event);
+      newlyCreated.push(event);
       existingSeq.add(item.sequenceNumber);
       acceptedCount++;
     }
@@ -84,12 +92,16 @@ export class SessionEventsService {
     // Keep events strictly sorted by sequenceNumber
     sessionEvents.sort((a, b) => a.sequenceNumber - b.sequenceNumber);
 
-    // Durable write-through to PostgreSQL
-    const insertedEvents = sessionEvents.slice(-acceptedCount);
-    if (insertedEvents.length > 0) {
-      this.repo.insertBatch(insertedEvents).catch((err) => {
-        console.error("[SessionEventsService] DB events batch insert error:", err);
-      });
+    // Durable write-through to PostgreSQL (rollback on failure)
+    if (newlyCreated.length > 0) {
+      try {
+        await this.repo.insertBatch(newlyCreated);
+      } catch (err) {
+        const failedIds = new Set(newlyCreated.map((e) => e.id));
+        const rolledBack = sessionEvents.filter((e) => !failedIds.has(e.id));
+        this.eventsBySession.set(sessionId, rolledBack);
+        throw err;
+      }
     }
 
     const latestEvent = sessionEvents[sessionEvents.length - 1];
@@ -110,11 +122,11 @@ export class SessionEventsService {
     return [...events].sort((a, b) => a.sequenceNumber - b.sequenceNumber);
   }
 
-  public recordEventDirect(
+  public async recordEventDirect(
     sessionId: string,
     type: SessionEvent["type"],
     payload: Record<string, unknown> = {}
-  ): SessionEvent {
+  ): Promise<SessionEvent> {
     let sessionEvents = this.eventsBySession.get(sessionId);
     if (!sessionEvents) {
       sessionEvents = [];
@@ -135,10 +147,14 @@ export class SessionEventsService {
 
     sessionEvents.push(event);
 
-    // Durable write-through to PostgreSQL
-    this.repo.insertBatch([event]).catch((err) => {
-      console.error("[SessionEventsService] DB direct event insert error:", err);
-    });
+    // Durable write-through to PostgreSQL (rollback on failure)
+    try {
+      await this.repo.insertBatch([event]);
+    } catch (err) {
+      const idx = sessionEvents.findIndex((e) => e.id === event.id);
+      if (idx !== -1) sessionEvents.splice(idx, 1);
+      throw err;
+    }
 
     return event;
   }

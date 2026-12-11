@@ -200,9 +200,9 @@ export class SubmissionService {
       };
       const result = this.runnerCoordinator
         ? await this.runnerCoordinator.executeValidation({
-            request: validationPayload,
-            ...(sessionId ? { sessionId: `${sessionId}:submission` } : {}),
-          })
+          request: validationPayload,
+          ...(sessionId ? { sessionId: `${sessionId}:submission` } : {}),
+        })
         : await codeRunnerClient.execute(validationPayload);
       const pCount = result.tests ? result.tests.filter((t) => t.passed).length : 0;
       const tCount = result.tests ? result.tests.length : 0;
@@ -518,10 +518,10 @@ export class SubmissionService {
               (process.env.RUNNER_EXECUTION_ENABLED === undefined && process.env.NODE_ENV !== "test");
             const hiddenProbe = !isRunnerDisabled
               ? findFlagshipHiddenProbe({
-                  slug: liveTemplateMeta?.slug,
-                  taskId: taskDef.id,
-                  title: taskDef.title,
-                })
+                slug: liveTemplateMeta?.slug,
+                taskId: taskDef.id,
+                title: taskDef.title,
+              })
               : undefined;
             if (hiddenProbe) {
               const splitResult = await executeSplitHiddenVerification({
@@ -590,10 +590,10 @@ export class SubmissionService {
     const multiFileChanges = isServerAuthoritativeSeal
       ? session.workspaceSnapshot?.files || undefined
       : req.multiFileChanges ||
-        (req.taskSubmissions &&
-          Object.values(req.taskSubmissions).find((t: any) => t.finalFiles)?.finalFiles) ||
-        session.workspaceSnapshot?.files ||
-        undefined;
+      (req.taskSubmissions &&
+        Object.values(req.taskSubmissions).find((t: any) => t.finalFiles)?.finalFiles) ||
+      session.workspaceSnapshot?.files ||
+      undefined;
 
     // 2. Execute final code inside the isolated Node 22 sandbox to get authoritative test results
     const sandboxResult = await this.executeSandboxSafely(
@@ -778,7 +778,7 @@ export class SubmissionService {
     }
 
     // 11. Record submission event into telemetry audit stream
-    this.eventsService.recordEventDirect(sessionId, "session_submitted", {
+    await this.eventsService.recordEventDirect(sessionId, "session_submitted", {
       submissionId,
       submissionFingerprint,
       passedCount,

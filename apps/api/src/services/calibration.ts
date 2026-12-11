@@ -44,6 +44,10 @@ export class CalibrationService {
     this.repo = repo ?? new CalibrationRepository();
   }
 
+  public getRepo(): CalibrationRepository {
+    return this.repo;
+  }
+
   public async loadFromDatabase(sessionId: string): Promise<void> {
     try {
       const list = await this.repo.listBySession(sessionId);
@@ -116,6 +120,7 @@ export class CalibrationService {
         summaryRationale: req.summaryRationale,
         updatedAt: now,
       };
+      await this.repo.update(updated);
       this.evaluations.set(existingEvalId, updated);
       return updated;
     }
@@ -136,16 +141,13 @@ export class CalibrationService {
       updatedAt: now,
     };
 
+    await this.repo.create(newEval);
+
     this.evaluations.set(evalId, newEval);
     if (!this.sessionIndex.has(sessionId)) {
       this.sessionIndex.set(sessionId, new Set());
     }
     this.sessionIndex.get(sessionId)!.add(evalId);
-
-    // Durable write-through to PostgreSQL
-    this.repo.create(newEval).catch((err) => {
-      console.error("[CalibrationService] DB evaluation create error:", err);
-    });
 
     return newEval;
   }

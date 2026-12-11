@@ -141,9 +141,27 @@ export class AssessmentTemplateService {
   private nodeEnv: string | undefined;
   private flagshipSeedPath: string | undefined;
   private externalFlagships: FlagshipChallengeSpec[] | null = null;
+  private pendingWrites = new Set<Promise<unknown>>();
 
   constructor(repo?: TemplateRepository) {
     this.repo = repo ?? new TemplateRepository();
+  }
+
+  public getRepo(): TemplateRepository {
+    return this.repo;
+  }
+
+  private trackWrite<T>(promise: Promise<T>): Promise<T> {
+    const tracked = promise.finally(() => {
+      this.pendingWrites.delete(tracked);
+    });
+    this.pendingWrites.add(tracked);
+    return tracked;
+  }
+
+  public async flush(): Promise<void> {
+    if (this.pendingWrites.size === 0) return;
+    await Promise.all(Array.from(this.pendingWrites));
   }
 
   public configureFlagshipSource(opts: {
@@ -331,10 +349,19 @@ export class AssessmentTemplateService {
       this.templatesByOrg.set(orgId, orgMap);
     }
     orgMap.set(templateId, defaultTemplate);
-    this.repo.create(defaultTemplate).catch((err) => {
-      console.error("[AssessmentTemplateService] DB default template seed error:", err);
-    });
+    this.trackWrite(this.repo.create(defaultTemplate));
     return defaultTemplate;
+  }
+
+  public async seedDefaultTemplateAsync(orgId: string): Promise<AssessmentTemplate> {
+    const tmpl = this.seedDefaultTemplate(orgId);
+    try {
+      await this.flush();
+      return tmpl;
+    } catch (err) {
+      this.templatesByOrg.get(orgId)?.delete(tmpl.id);
+      throw err;
+    }
   }
 
   public createTemplate(req: CreateTemplateRequest, memberId?: string): AssessmentTemplate {
@@ -432,10 +459,22 @@ export class AssessmentTemplateService {
     };
 
     orgMap.set(templateId, template);
-    this.repo.create(template).catch((err) => {
-      console.error("[AssessmentTemplateService] DB template create error:", err);
-    });
+    this.trackWrite(this.repo.create(template));
     return template;
+  }
+
+  public async createTemplateAsync(
+    req: CreateTemplateRequest,
+    memberId?: string
+  ): Promise<AssessmentTemplate> {
+    const created = this.createTemplate(req, memberId);
+    try {
+      await this.flush();
+      return created;
+    } catch (err) {
+      this.templatesByOrg.get(req.organizationId)?.delete(created.id);
+      throw err;
+    }
   }
 
   private resolveHiringFlagshipCatalog(): {
@@ -513,10 +552,28 @@ export class AssessmentTemplateService {
     }
 
     orgMap.set(template.id, template);
-    this.repo.create(template).catch((err) => {
-      console.error("[AssessmentTemplateService] DB flagship clone error:", err);
-    });
+    this.trackWrite(this.repo.create(template));
     return template;
+  }
+
+  public async cloneFlagshipTemplateAsync(
+    orgId: string,
+    slug: string,
+    memberId?: string
+  ): Promise<AssessmentTemplate> {
+    const existingCount = this.templatesByOrg.get(orgId)?.size ?? 0;
+    const cloned = this.cloneFlagshipTemplate(orgId, slug, memberId);
+    try {
+      await this.flush();
+      return cloned;
+    } catch (err) {
+      if (existingCount === 0) {
+        this.templatesByOrg.delete(orgId);
+      } else {
+        this.templatesByOrg.get(orgId)?.delete(cloned.id);
+      }
+      throw err;
+    }
   }
 
   public listTemplates(orgId: string): AssessmentTemplate[] {
@@ -609,14 +666,31 @@ export class AssessmentTemplateService {
       ...(req.verificationTestCode !== undefined ? { verificationTestCode: tmpl.verificationTestCode } : {}),
       ...(req.status !== undefined ? { status: tmpl.status } : {}),
     };
-    this.repo.update(orgId, templateId, dbPatch).catch((err) => {
-      console.error("[AssessmentTemplateService] DB template update error:", err);
-    });
+    this.trackWrite(this.repo.update(orgId, templateId, dbPatch));
     return tmpl;
+  }
+
+  public async updateTemplateAsync(
+    orgId: string,
+    templateId: string,
+    req: UpdateTemplateRequest
+  ): Promise<AssessmentTemplate> {
+    const updated = this.updateTemplate(orgId, templateId, req);
+    await this.flush();
+    return updated;
   }
 
   public publishTemplate(orgId: string, templateId: string): AssessmentTemplate {
     return this.updateTemplate(orgId, templateId, { status: "published" });
+  }
+
+  public async publishTemplateAsync(
+    orgId: string,
+    templateId: string
+  ): Promise<AssessmentTemplate> {
+    const published = this.publishTemplate(orgId, templateId);
+    await this.flush();
+    return published;
   }
 
   public deleteTemplate(orgId: string, templateId: string): void {

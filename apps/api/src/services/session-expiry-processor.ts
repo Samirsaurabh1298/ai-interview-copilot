@@ -141,7 +141,7 @@ export class SessionExpiryProcessor {
               if (res.success) {
                 recoveredCount++;
                 finalizedSessionIds.push(stuck.id);
-                this.eventsService?.recordEventDirect(stuck.id, "session_stuck_finalization_recovered", {
+                await this.eventsService?.recordEventDirect(stuck.id, "session_stuck_finalization_recovered", {
                   sessionId: stuck.id,
                   recoveredAt: new Date().toISOString(),
                   reason: "Crash recovery lease timeout",
@@ -157,7 +157,7 @@ export class SessionExpiryProcessor {
               if ((art as any)?.claimedByCaller !== false) {
                 recoveredCount++;
                 finalizedSessionIds.push(stuck.id);
-                this.eventsService?.recordEventDirect(stuck.id, "session_stuck_finalization_recovered", {
+                await this.eventsService?.recordEventDirect(stuck.id, "session_stuck_finalization_recovered", {
                   sessionId: stuck.id,
                   recoveredAt: new Date().toISOString(),
                   reason: "Crash recovery lease timeout",
@@ -199,7 +199,7 @@ export class SessionExpiryProcessor {
               if (res.session) {
                 session.stateVersion = res.session.stateVersion;
               }
-              this.eventsService?.recordEventDirect(session.id, "session_soft_expired", {
+              await this.eventsService?.recordEventDirect(session.id, "session_soft_expired", {
                 sessionId: session.id,
                 softExpiredAt: new Date().toISOString(),
                 hardDeadlineAt: new Date(hardDeadlineMs).toISOString(),
@@ -225,7 +225,7 @@ export class SessionExpiryProcessor {
               finalizedSessionIds.push(session.id);
 
               // Record server-authoritative audit event
-              this.eventsService?.recordEventDirect(session.id, "session_auto_finalized_by_server", {
+              await this.eventsService?.recordEventDirect(session.id, "session_auto_finalized_by_server", {
                 sessionId: session.id,
                 submissionId: artifact.id,
                 submissionFingerprint: artifact.submissionFingerprint,
