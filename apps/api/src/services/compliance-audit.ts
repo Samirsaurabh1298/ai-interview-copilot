@@ -74,6 +74,12 @@ export class ComplianceAuditService {
 
     const samplesByTemplate = new Map<string, SessionAuditSample[]>();
     const allSamples: SessionAuditSample[] = [];
+    const nonIndependentSessions: Array<{
+      sessionId: string;
+      templateId: string;
+      status: "no independent evaluation";
+    }> = [];
+    const nonIndependentCountByTemplate = new Map<string, number>();
 
     for (const session of sessionMap.values()) {
       if (this.eventsService.getEvents(session.id).length === 0) {
@@ -90,43 +96,53 @@ export class ComplianceAuditService {
         continue;
       }
 
-      const aiDraft = await this.calibrationService.generateAiDraftScorecard(session.id);
-
-      // C-3 Override Audit Integrity: Compute agreement strictly from evaluations submitted
-      // BEFORE the reviewer first viewed the AI draft (aiDraftViewedAt).
+      // C-3 & R-5 Override Audit Integrity: Compute agreement strictly from evaluations submitted
+      // BEFORE the reviewer first viewed the AI draft (aiDraftViewedAt). Never fall back to
+      // post-draft-view evaluations; report sessions with zero independent evaluations explicitly.
       const independentEvaluations = evaluations.filter((ev) => {
-        const viewedAt = this.calibrationService.getAiDraftViewedAt(session.id, ev.reviewerId);
+        const viewedAt =
+          ev.aiDraftViewedAt ?? this.calibrationService.getAiDraftViewedAt(session.id, ev.reviewerId);
         if (!viewedAt) return true;
-        return new Date(ev.updatedAt ?? ev.createdAt).getTime() <= viewedAt.getTime();
+        return new Date(ev.updatedAt ?? ev.createdAt).getTime() <= new Date(viewedAt).getTime();
       });
-      const scoringEvaluations =
-        independentEvaluations.length > 0 ? independentEvaluations : evaluations;
+
+      if (independentEvaluations.length === 0) {
+        nonIndependentSessions.push({
+          sessionId: session.id,
+          templateId: session.templateId,
+          status: "no independent evaluation",
+        });
+        nonIndependentCountByTemplate.set(
+          session.templateId,
+          (nonIndependentCountByTemplate.get(session.templateId) ?? 0) + 1
+        );
+        continue;
+      }
+
+      const aiDraft = await this.calibrationService.generateAiDraftScorecard(session.id);
+      const scoringEvaluations = independentEvaluations;
 
       const humanScoreSum = scoringEvaluations.reduce((sum, ev) => sum + ev.weightedTotalScore, 0);
       const finalHumanScore = round2(humanScoreSum / scoringEvaluations.length);
       const aiDraftScore = round2(aiDraft.weightedTotalScore);
       const scoreDelta = round2(finalHumanScore - aiDraftScore);
 
-      // Human override only measured across genuinely independent (pre-draft-view) evaluations
+      // Human override measured strictly across independent (pre-draft-view) evaluations
       let hasDimensionRatingDiff = false;
-      if (independentEvaluations.length > 0) {
-        for (const aiDim of aiDraft.dimensions) {
-          if (aiDim.isNotApplicable) continue;
-          const ratings = independentEvaluations
-            .map((ev) => ev.scores.find((s) => s.dimensionId === aiDim.dimensionId)?.rating)
-            .filter((r): r is 1 | 2 | 3 | 4 => typeof r === "number");
-          if (ratings.length > 0) {
-            const avgRating = ratings.reduce((a, b) => a + b, 0) / ratings.length;
-            if (Math.abs(avgRating - aiDim.rating) >= 0.25) {
-              hasDimensionRatingDiff = true;
-              break;
-            }
+      for (const aiDim of aiDraft.dimensions) {
+        if (aiDim.isNotApplicable) continue;
+        const ratings = independentEvaluations
+          .map((ev) => ev.scores.find((s) => s.dimensionId === aiDim.dimensionId)?.rating)
+          .filter((r): r is 1 | 2 | 3 | 4 => typeof r === "number");
+        if (ratings.length > 0) {
+          const avgRating = ratings.reduce((a, b) => a + b, 0) / ratings.length;
+          if (Math.abs(avgRating - aiDim.rating) >= 0.25) {
+            hasDimensionRatingDiff = true;
+            break;
           }
         }
       }
-      const hasHumanOverride =
-        independentEvaluations.length > 0 &&
-        (Math.abs(scoreDelta) >= 0.01 || hasDimensionRatingDiff);
+      const hasHumanOverride = Math.abs(scoreDelta) >= 0.01 || hasDimensionRatingDiff;
 
       const isMultiReviewer = evaluations.length >= 2;
       let hasCalibrationVariance = false;
@@ -215,6 +231,7 @@ export class ComplianceAuditService {
         aiAssistedCandidatesCount: aiAssistedSamples.length,
         aiAssistedMeanScore,
         fairnessParityDelta,
+        noIndependentEvaluationCount: nonIndependentCountByTemplate.get(templateId) ?? 0,
       });
     }
 
@@ -270,6 +287,8 @@ export class ComplianceAuditService {
             ? round2(zeroAiOverall - aiAssistedOverall)
             : null,
         disclosureReceiptsCount: receipts.length,
+        noIndependentEvaluationSessionsCount: nonIndependentSessions.length,
+        nonIndependentSessions,
         recentPurgeLogs,
       },
       templates: templateMetrics,
@@ -296,7 +315,16 @@ export class ComplianceAuditService {
         </tr>`
             )
             .join("")
-        : `<tr><td colspan="6" style="text-align:center;color:#64748b;">No human-evaluated sessions recorded yet.</td></tr>`;
+        : `<tr><td colspan="6" style="text-align:center;color:#64748b;">No independent human-evaluated sessions recorded yet${
+          (report.summary.noIndependentEvaluationSessionsCount ?? 0) > 0
+            ? ` (${report.summary.noIndependentEvaluationSessionsCount} session(s) excluded: no independent evaluation).`
+            : "."
+        }</td></tr>`;
+
+    const nonIndepNoteHtml =
+      (report.summary.noIndependentEvaluationSessionsCount ?? 0) > 0
+        ? `<p class="meta"><strong>Excluded from Override Agreement:</strong> ${report.summary.noIndependentEvaluationSessionsCount} session(s) marked as <code>no independent evaluation</code> (all evaluations modified after viewing AI draft).</p>`
+        : "";
 
     const purgeRowsHtml =
       report.summary.recentPurgeLogs.length > 0
@@ -362,6 +390,7 @@ export class ComplianceAuditService {
       </thead>
       <tbody>${rowsHtml}</tbody>
     </table>
+    ${nonIndepNoteHtml}
     <h2>Recent Automated Data Retention Purge Audit Log</h2>
     <table>
       <thead>

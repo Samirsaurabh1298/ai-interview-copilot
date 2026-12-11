@@ -91,6 +91,7 @@ export const TemplateOverrideAuditMetricsSchema = z.object({
   aiAssistedCandidatesCount: z.number().int().nonnegative(),
   aiAssistedMeanScore: z.number().nullable(),
   fairnessParityDelta: z.number().nullable(),
+  noIndependentEvaluationCount: z.number().int().nonnegative().optional(),
 });
 export type TemplateOverrideAuditMetrics = z.infer<typeof TemplateOverrideAuditMetricsSchema>;
 
@@ -107,6 +108,16 @@ export const OverrideAuditReportSchema = z.object({
     overallCalibrationVarianceRatePct: z.number().min(0).max(100),
     overallFairnessParityDelta: z.number().nullable(),
     disclosureReceiptsCount: z.number().int().nonnegative(),
+    noIndependentEvaluationSessionsCount: z.number().int().nonnegative().optional(),
+    nonIndependentSessions: z
+      .array(
+        z.object({
+          sessionId: z.string(),
+          templateId: z.string(),
+          status: z.literal("no independent evaluation"),
+        })
+      )
+      .optional(),
     recentPurgeLogs: z.array(RetentionPurgeLogSchema),
   }),
   templates: z.array(TemplateOverrideAuditMetricsSchema),

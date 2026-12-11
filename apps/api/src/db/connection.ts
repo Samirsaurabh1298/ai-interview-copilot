@@ -382,6 +382,7 @@ async function ensureSchema(db: AppDatabase): Promise<void> {
 
     -- LOOP 12.0.1 Distributed Auth & Rate Limit Tables + Member JWT Token Version
     ALTER TABLE organization_members ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 1;
+    ALTER TABLE reviewer_evaluations ADD COLUMN IF NOT EXISTS ai_draft_viewed_at TIMESTAMPTZ;
 
     CREATE TABLE IF NOT EXISTS magic_link_tokens (
       token_hash VARCHAR(128) PRIMARY KEY,
@@ -545,6 +546,7 @@ export async function verifyProductionSchema(db: AppDatabase): Promise<void> {
     ["assessment_sessions", "accommodation_applied"],
     ["assessment_sessions", "disclosure_receipt_id"],
     ["disclosure_receipts", "disclosed_ai_modes"],
+    ["reviewer_evaluations", "ai_draft_viewed_at"],
   ];
 
   const colsResult = await db.execute(

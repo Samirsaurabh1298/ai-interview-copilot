@@ -3,7 +3,10 @@ import {
   SubmitReviewerEvaluationRequestSchema,
   type AuthUserContext,
 } from "@ai-copilot/contracts";
-import type { CalibrationService } from "../services/calibration.js";
+import {
+  EvaluationLockedAfterAiDraftError,
+  type CalibrationService,
+} from "../services/calibration.js";
 import type { AuthService } from "../services/auth.js";
 import { isTenantOrAuthForbiddenError } from "../services/auth.js";
 import type { AssessmentSessionService } from "../services/session.js";
@@ -62,6 +65,12 @@ export const calibrationRoutes: FastifyPluginAsync<{
       if (isTenantOrAuthForbiddenError(err)) {
         return reply.status(403).send({ error: "FORBIDDEN", message: err instanceof Error ? err.message : "Forbidden" });
       }
+      if (err instanceof EvaluationLockedAfterAiDraftError) {
+        return reply.status(409).send({
+          error: "EVALUATION_LOCKED_AFTER_AI_DRAFT",
+          message: err.message,
+        });
+      }
       if (err instanceof SessionNotFoundError || (err instanceof Error && err.name === "SessionNotFoundError")) {
         return reply.status(404).send({ error: "SESSION_NOT_FOUND", message: err instanceof Error ? err.message : "Session not found" });
       }
@@ -90,6 +99,12 @@ export const calibrationRoutes: FastifyPluginAsync<{
       if (isTenantOrAuthForbiddenError(err)) {
         return reply.status(403).send({ error: "FORBIDDEN", message: err instanceof Error ? err.message : "Forbidden" });
       }
+      if (err instanceof EvaluationLockedAfterAiDraftError) {
+        return reply.status(409).send({
+          error: "EVALUATION_LOCKED_AFTER_AI_DRAFT",
+          message: err.message,
+        });
+      }
       if (err instanceof SessionNotFoundError || (err instanceof Error && err.name === "SessionNotFoundError")) {
         return reply.status(404).send({ error: "SESSION_NOT_FOUND", message: err instanceof Error ? err.message : "Session not found" });
       }
@@ -112,6 +127,12 @@ export const calibrationRoutes: FastifyPluginAsync<{
       }
       if (isTenantOrAuthForbiddenError(err)) {
         return reply.status(403).send({ error: "FORBIDDEN", message: err instanceof Error ? err.message : "Forbidden" });
+      }
+      if (err instanceof EvaluationLockedAfterAiDraftError) {
+        return reply.status(409).send({
+          error: "EVALUATION_LOCKED_AFTER_AI_DRAFT",
+          message: err.message,
+        });
       }
       if (err instanceof SessionNotFoundError || (err instanceof Error && err.name === "SessionNotFoundError")) {
         return reply.status(404).send({ error: "SESSION_NOT_FOUND", message: err instanceof Error ? err.message : "Session not found" });
@@ -138,7 +159,7 @@ export const calibrationRoutes: FastifyPluginAsync<{
             "Submit your own independent rubric evaluation before viewing the advisory AI draft scorecard.",
         });
       }
-      calibrationService.recordAiDraftViewed(sessionId, auth.userId);
+      await calibrationService.recordAiDraftViewedAsync(sessionId, auth.userId);
       const draftScorecard = await calibrationService.generateAiDraftScorecard(sessionId);
       return reply.status(200).send(draftScorecard);
     } catch (err: unknown) {
@@ -147,6 +168,12 @@ export const calibrationRoutes: FastifyPluginAsync<{
       }
       if (isTenantOrAuthForbiddenError(err)) {
         return reply.status(403).send({ error: "FORBIDDEN", message: err instanceof Error ? err.message : "Forbidden" });
+      }
+      if (err instanceof EvaluationLockedAfterAiDraftError) {
+        return reply.status(409).send({
+          error: "EVALUATION_LOCKED_AFTER_AI_DRAFT",
+          message: err.message,
+        });
       }
       if (err instanceof SessionNotFoundError || (err instanceof Error && err.name === "SessionNotFoundError")) {
         return reply.status(404).send({ error: "SESSION_NOT_FOUND", message: err instanceof Error ? err.message : "Session not found" });

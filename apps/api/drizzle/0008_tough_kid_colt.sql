@@ -1,0 +1,1 @@
+ALTER TABLE "reviewer_evaluations" ADD COLUMN "ai_draft_viewed_at" timestamp with time zone;

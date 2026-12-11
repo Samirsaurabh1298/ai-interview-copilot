@@ -297,6 +297,7 @@ export const reviewerEvaluations = pgTable(
     weightedTotalScore: numeric("weighted_total_score", { precision: 5, scale: 2 }).notNull(),
     recommendation: varchar("recommendation", { length: 20 }).notNull(),
     summaryRationale: text("summary_rationale").notNull(),
+    aiDraftViewedAt: timestamp("ai_draft_viewed_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },

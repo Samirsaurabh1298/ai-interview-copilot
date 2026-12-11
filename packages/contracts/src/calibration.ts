@@ -41,6 +41,7 @@ export const ReviewerEvaluationSchema = z.object({
   weightedTotalScore: z.number().min(0).max(100),
   recommendation: HiringRecommendationSchema,
   summaryRationale: z.string().min(10, "Summary rationale must be at least 10 characters"),
+  aiDraftViewedAt: z.coerce.date().optional(),
   createdAt: z.coerce.date().default(() => new Date()),
   updatedAt: z.coerce.date().default(() => new Date()),
 });

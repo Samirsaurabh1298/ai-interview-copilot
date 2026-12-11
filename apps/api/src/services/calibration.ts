@@ -17,6 +17,15 @@ import type { SubmissionService } from "./submission.js";
 import type { SessionEventsService } from "./session-events.js";
 import type { OrganizationService } from "./organization.js";
 
+export class EvaluationLockedAfterAiDraftError extends Error {
+  constructor(
+    message = "Evaluation is locked after viewing the advisory AI draft scorecard."
+  ) {
+    super(message);
+    this.name = "EvaluationLockedAfterAiDraftError";
+  }
+}
+
 export const RUBRIC_DIMENSION_WEIGHTS: Record<RubricDimensionId, { name: string; weight: number }> = {
   "code-comprehension": { name: "Code Comprehension & Localization", weight: 20 },
   "problem-framing": { name: "Problem Framing & Architecture Strategy", weight: 10 },
@@ -59,6 +68,12 @@ export class CalibrationService {
       for (const ev of list) {
         this.evaluations.set(ev.id, ev);
         set.add(ev.id);
+        if (ev.aiDraftViewedAt) {
+          const key = `${ev.sessionId}:${ev.reviewerId}`;
+          if (!this.aiDraftViewedAtByKey.has(key)) {
+            this.aiDraftViewedAtByKey.set(key, new Date(ev.aiDraftViewedAt));
+          }
+        }
       }
     } catch (err) {
       console.error("[CalibrationService] Failed to load from database:", err);
@@ -92,7 +107,20 @@ export class CalibrationService {
       throw new Error("Unauthorized: Session belongs to a different organization");
     }
 
-    const existingEvalId = this.findEvaluationId(sessionId, reviewer.userId);
+    let existingEvalId = this.findEvaluationId(sessionId, reviewer.userId);
+    if (!existingEvalId) {
+      await this.loadFromDatabase(sessionId);
+      existingEvalId = this.findEvaluationId(sessionId, reviewer.userId);
+    }
+    const existing = existingEvalId ? this.evaluations.get(existingEvalId) : undefined;
+    const viewedAt =
+      existing?.aiDraftViewedAt ?? this.getAiDraftViewedAt(sessionId, reviewer.userId);
+    if (viewedAt) {
+      throw new EvaluationLockedAfterAiDraftError(
+        "Evaluation cannot be modified after viewing the advisory AI draft scorecard."
+      );
+    }
+
     const weightedTotalScore = this.calculateWeightedTotalScore(req.scores);
     const now = new Date();
 
@@ -381,6 +409,29 @@ export class CalibrationService {
     if (existing) return existing;
     this.aiDraftViewedAtByKey.set(key, viewedAt);
     return viewedAt;
+  }
+
+  public async recordAiDraftViewedAsync(
+    sessionId: string,
+    reviewerId: string,
+    viewedAt = new Date()
+  ): Promise<Date> {
+    const key = `${sessionId}:${reviewerId}`;
+    const existingCached = this.aiDraftViewedAtByKey.get(key);
+    const effective = await this.repo.markAiDraftViewed(
+      sessionId,
+      reviewerId,
+      existingCached ?? viewedAt
+    );
+    this.aiDraftViewedAtByKey.set(key, effective);
+    const evalId = this.findEvaluationId(sessionId, reviewerId);
+    if (evalId) {
+      const ev = this.evaluations.get(evalId);
+      if (ev && !ev.aiDraftViewedAt) {
+        ev.aiDraftViewedAt = effective;
+      }
+    }
+    return effective;
   }
 
   public getAiDraftViewedAt(sessionId: string, reviewerId: string): Date | undefined {
