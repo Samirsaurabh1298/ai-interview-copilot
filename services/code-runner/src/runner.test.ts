@@ -1,3 +1,7 @@
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { describe, it, expect, beforeAll } from "vitest";
 import { checkBinaryExists } from "./compilers.js";
 import { executeCodeInSandbox, prepareJsTsHarnessWorkspace } from "./runner.js";
@@ -7,8 +11,30 @@ const hasGo = checkBinaryExists("go");
 const hasJava = checkBinaryExists("javac");
 const hasCpp = checkBinaryExists("g++") || checkBinaryExists("clang++");
 const hasCargoBinary = checkBinaryExists("cargo");
-const hasRustLinker =
-  process.platform !== "win32" || checkBinaryExists("link") || checkBinaryExists("lld-link");
+
+function checkRustCanLink(): boolean {
+  if (!hasCargoBinary) return false;
+  if (process.platform !== "win32") return true;
+  if (checkBinaryExists("link") || checkBinaryExists("lld-link")) return true;
+  const probeDir = fs.mkdtempSync(path.join(os.tmpdir(), "rustc-probe-"));
+  try {
+    const src = path.join(probeDir, "main.rs");
+    const out = path.join(probeDir, "main.exe");
+    fs.writeFileSync(src, "fn main() {}\n", "utf8");
+    const res = spawnSync("rustc", [src, "-o", out], {
+      timeout: 15000,
+      windowsHide: true,
+      stdio: "ignore",
+    });
+    return res.status === 0;
+  } catch {
+    return false;
+  } finally {
+    fs.rmSync(probeDir, { recursive: true, force: true });
+  }
+}
+
+const hasRustLinker = checkRustCanLink();
 const hasRust = hasCargoBinary && hasRustLinker;
 
 console.info(
