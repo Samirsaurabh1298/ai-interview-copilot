@@ -96,7 +96,7 @@ Teams control AI policy granularly **section by section** within the same assess
 - **Single API instance topology:** Pilot deployments run a single API server instance safeguarded by database locks; horizontal multi-instance scaling is planned post-pilot.
 - **Webhook-only ATS/HRIS integration:** Outbound events use signed webhooks rather than turnkey native connectors (no prebuilt Greenhouse/Lever marketplace app yet).
 - **Isolated sample challenge catalog:** Public practice templates are restricted to Practice Studio in pilot/production deployments; hiring teams import custom ZIP repositories or configure private deployment challenge seeds before live hiring rounds.
-- **Recommended Pilot Scope:** Start with 1–2 engineering roles using the pre-seeded flagship challenges (or 1 custom ZIP repo), run 5–10 real candidates with **90-second Replay** and **Blind Calibration**, and review the exported **Compliance & Override Audit** before rolling out to broader hiring funnels.
+- **Recommended Pilot Scope:** Start with 1–2 engineering roles using privately seeded challenges (`FLAGSHIP_SEED_PATH`) or 1 custom ZIP repo, run 5–10 real candidates with **90-second Replay** and **Blind Calibration**, and review the exported **Compliance & Override Audit** before rolling out to broader hiring funnels.
 
 **Deep-Dive Documents:**
 - Technical Architecture, Security Model & Test Matrix → [PROJECT_OVERVIEW.md](./PROJECT_OVERVIEW.md)
