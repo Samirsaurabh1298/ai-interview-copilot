@@ -31,6 +31,7 @@ export const sessionsRoutes: FastifyPluginAsync<{
   authService?: AuthService;
   submissionService?: SubmissionService;
   defensePromptsService?: DefensePromptsService;
+  appEnv?: string;
 }> = async (fastify, opts) => {
   const { sessionService, authService, submissionService, defensePromptsService } = opts;
 
@@ -57,6 +58,18 @@ export const sessionsRoutes: FastifyPluginAsync<{
         return reply.status(403).send({
           error: "FORBIDDEN",
           message: `Role '${auth.role}' is not authorized to create sessions`,
+        });
+      }
+
+      const effectiveAppEnv = (process.env.APP_ENV ?? opts.appEnv ?? "").trim().toLowerCase();
+      if (
+        (effectiveAppEnv === "pilot" || effectiveAppEnv === "production") &&
+        (!parse.data.versionId || !parse.data.versionId.trim())
+      ) {
+        return reply.status(400).send({
+          error: "VERSION_REQUIRED",
+          message:
+            "An immutable published versionId is required when creating sessions in pilot or production environments.",
         });
       }
 

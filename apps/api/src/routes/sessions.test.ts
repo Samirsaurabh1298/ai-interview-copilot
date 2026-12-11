@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { buildApp } from "../app.js";
 import type { FastifyInstance } from "fastify";
 import type { AppConfig } from "../config.js";
-import { getSeededAcmeAuth } from "../test-helpers/auth-helper.js";
+import { getSeededAcmeAuth, ensurePublishedVersionId } from "../test-helpers/auth-helper.js";
 
 const testConfig: AppConfig = {
   PORT: 4003,
@@ -242,6 +242,53 @@ describe("Assessment Session Lifecycle & Expiration Routes (Task 11)", () => {
     const terminated = JSON.parse(termRes.body);
     expect(["TERMINATED", "terminated"]).toContain(terminated.status);
     expect(terminated.terminationReason).toBe("Security violation detected in code execution");
+  });
+
+  it("R-6: requires versionId on POST /api/v1/sessions when APP_ENV=pilot (returns 400 VERSION_REQUIRED)", async () => {
+    const { orgId, token } = await getSeededAcmeAuth(app);
+
+    const tmplRes = await app.inject({
+      method: "GET",
+      url: `/api/v1/templates?organizationId=${orgId}`,
+      headers: { authorization: `Bearer ${token}` },
+    });
+    const templateId = JSON.parse(tmplRes.body).templates[0].id as string;
+
+    const prevAppEnv = process.env.APP_ENV;
+    process.env.APP_ENV = "pilot";
+    try {
+      const noVersionRes = await app.inject({
+        method: "POST",
+        url: "/api/v1/sessions",
+        headers: { authorization: `Bearer ${token}` },
+        payload: {
+          organizationId: orgId,
+          templateId,
+          candidateName: "Pilot Candidate",
+          candidateEmail: "pilot-cand@example.com",
+        },
+      });
+      expect(noVersionRes.statusCode).toBe(400);
+      expect(JSON.parse(noVersionRes.body).error).toBe("VERSION_REQUIRED");
+
+      const versionId = await ensurePublishedVersionId(app, orgId, templateId, token);
+      const withVersionRes = await app.inject({
+        method: "POST",
+        url: "/api/v1/sessions",
+        headers: { authorization: `Bearer ${token}` },
+        payload: {
+          organizationId: orgId,
+          templateId,
+          versionId,
+          candidateName: "Pilot Candidate",
+          candidateEmail: "pilot-cand@example.com",
+        },
+      });
+      expect(withVersionRes.statusCode).toBe(201);
+    } finally {
+      if (prevAppEnv === undefined) delete process.env.APP_ENV;
+      else process.env.APP_ENV = prevAppEnv;
+    }
   });
 });
 

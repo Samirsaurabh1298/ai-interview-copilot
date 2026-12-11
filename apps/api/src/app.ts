@@ -550,6 +550,7 @@ async function buildAppWithDatabase(
     authService,
     submissionService,
     defensePromptsService,
+    ...(config.APP_ENV ? { appEnv: config.APP_ENV } : {}),
   });
 
   await app.register(sessionEventsRoutes, {
