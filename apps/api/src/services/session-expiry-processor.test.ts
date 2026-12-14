@@ -5,7 +5,7 @@ import { loadConfig, type AppConfig } from "../config.js";
 import type { AssessmentSessionService } from "./session.js";
 import type { SubmissionService } from "./submission.js";
 import type { CandidateInvitationService } from "./invitation.js";
-import type { SessionExpiryProcessor } from "./session-expiry-processor.js";
+import { SessionExpiryProcessor } from "./session-expiry-processor.js";
 import type { SessionEventsService } from "./session-events.js";
 import { getSeededAcmeAuth } from "../test-helpers/auth-helper.js";
 
@@ -466,6 +466,148 @@ describe("LOOP 10.0.3: Server-Authoritative Assessment Expiry & Finalization Rel
       const hb = JSON.parse(hbRes.body);
       expect(["SUBMITTED", "submitted"]).toContain(hb.status);
       expect(hb.remainingSeconds).toBe(0);
+    });
+
+    it("S-2: returns skipped LOCK_HELD without throwing when advisory lock is already held by concurrent worker", async () => {
+      const { sessionId } = await createCandidateSession("Lock Contend", "lockcontend@test.com");
+      const session = sessionService.getSession(sessionId);
+      session.expiresAt = new Date(Date.now() - 120000);
+      session.gracePeriodSeconds = 30;
+
+      let lockHeld = false;
+      const fakePgPool: any = {
+        connect: async () => {
+          let heldByClient = false;
+          return {
+            query: async (sql: string) => {
+              if (sql.includes("pg_try_advisory_lock")) {
+                if (lockHeld) {
+                  return { rows: [{ acquired: false }] };
+                }
+                lockHeld = true;
+                heldByClient = true;
+                // Keep lock held long enough for concurrent worker2 to observe contention
+                await new Promise((r) => setTimeout(r, 40));
+                return { rows: [{ acquired: true }] };
+              }
+              if (sql.includes("pg_advisory_unlock") && heldByClient) {
+                heldByClient = false;
+                lockHeld = false;
+              }
+              return { rows: [] };
+            },
+            release: async () => {
+              if (heldByClient) {
+                heldByClient = false;
+                lockHeld = false;
+              }
+            },
+          };
+        },
+      };
+
+      const w1 = new SessionExpiryProcessor(
+        sessionService,
+        submissionService,
+        invitationService,
+        eventsService,
+        { enabled: false },
+        sessionService.getRepo(),
+        submissionService["repo"],
+        fakePgPool
+      );
+      const w2 = new SessionExpiryProcessor(
+        sessionService,
+        submissionService,
+        invitationService,
+        eventsService,
+        { enabled: false },
+        sessionService.getRepo(),
+        submissionService["repo"],
+        fakePgPool
+      );
+
+      const [r1, r2] = await Promise.all([w1.sweep(), w2.sweep()]);
+      expect(r1.finalizedCount + r2.finalizedCount).toBe(1);
+      const skippedRes = (r1 as any).skipped ? r1 : r2;
+      expect((skippedRes as any).skipped).toBe("LOCK_HELD");
+      expect(skippedRes.sweptCount).toBe(0);
+
+      // Next sweep on contended worker proceeds normally once lock is free
+      const nextRes = await w2.sweep();
+      expect((nextRes as any).skipped).toBeUndefined();
+    });
+
+    it("S-2: resets isSweeping in finally after transient advisory lock rejection so subsequent sweeps run normally", async () => {
+      const { sessionId } = await createCandidateSession("Lock Failure Recover", "lockrecover@test.com");
+      const session = sessionService.getSession(sessionId);
+      session.expiresAt = new Date(Date.now() - 120000);
+      session.gracePeriodSeconds = 30;
+
+      let failOnce = true;
+      const flakyPool: any = {
+        connect: async () => {
+          if (failOnce) {
+            failOnce = false;
+            throw new Error("transient PG connect timeout");
+          }
+          return {
+            query: async (sql: string) => {
+              if (sql.includes("pg_try_advisory_lock")) return { rows: [{ acquired: true }] };
+              return { rows: [] };
+            },
+            release: async () => {},
+          };
+        },
+      };
+
+      const flakyWorker = new SessionExpiryProcessor(
+        sessionService,
+        submissionService,
+        invitationService,
+        eventsService,
+        { enabled: false },
+        sessionService.getRepo(),
+        submissionService["repo"],
+        flakyPool
+      );
+
+      await expect(flakyWorker.sweep()).rejects.toThrow("transient PG connect timeout");
+
+      // Next sweep MUST recover and finalize expired session instead of staying stuck with isSweeping=true
+      const secondSweep = await flakyWorker.sweep();
+      expect(secondSweep.finalizedSessionIds).toContain(sessionId);
+      expect(secondSweep.finalizedCount).toBe(1);
+    });
+
+    it("S-2: exposes sweeper lastSuccessfulSweepAt on GET /health to owner/admin only", async () => {
+      const { candidateToken } = await createCandidateSession("Health Candidate", "healthcand@test.com");
+      const { token: ownerToken } = await getSeededAcmeAuth(app, "lead@acme.corp");
+
+      await expiryProcessor.sweep();
+
+      const unauthHealth = await app.inject({ method: "GET", url: "/health" });
+      expect(unauthHealth.statusCode).toBe(200);
+      expect(unauthHealth.json().sweeper).toBeUndefined();
+
+      const candHealth = await app.inject({
+        method: "GET",
+        url: "/health",
+        headers: { Authorization: `Bearer ${candidateToken}` },
+      });
+      expect(candHealth.statusCode).toBe(200);
+      expect(candHealth.json().sweeper).toBeUndefined();
+
+      const ownerHealth = await app.inject({
+        method: "GET",
+        url: "/health",
+        headers: { Authorization: `Bearer ${ownerToken}` },
+      });
+      expect(ownerHealth.statusCode).toBe(200);
+      const ownerBody = ownerHealth.json();
+      expect(ownerBody.sweeper).toBeDefined();
+      expect(typeof ownerBody.sweeper.lastSuccessfulSweepAt).toBe("string");
+      expect(Number.isNaN(Date.parse(ownerBody.sweeper.lastSuccessfulSweepAt))).toBe(false);
     });
   });
 });

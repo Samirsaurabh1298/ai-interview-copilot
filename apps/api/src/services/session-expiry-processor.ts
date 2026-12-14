@@ -2,6 +2,7 @@ import type pg from "pg";
 import { SessionState } from "@ai-copilot/contracts";
 import {
   acquireAdvisoryLock,
+  tryAcquireAdvisoryLock,
   EXPIRY_PROCESSOR_ADVISORY_LOCK_KEY,
   getPgPool,
   type AdvisoryLockHandle,
@@ -25,6 +26,7 @@ export interface SweepResult {
   recoveredCount: number;
   finalizedSessionIds: string[];
   durationMs: number;
+  skipped?: "LOCK_HELD";
 }
 
 /**
@@ -41,6 +43,7 @@ export interface SweepResult {
 export class SessionExpiryProcessor {
   private timer: NodeJS.Timeout | null = null;
   private isSweeping = false;
+  private lastSuccessfulSweepAt: Date | null = null;
   private advisoryLock: AdvisoryLockHandle | null = null;
   private poolOverride: pg.Pool | undefined;
   private options: Required<SessionExpiryProcessorOptions>;
@@ -85,6 +88,10 @@ export class SessionExpiryProcessor {
     }
   }
 
+  public getLastSuccessfulSweepAt(): Date | null {
+    return this.lastSuccessfulSweepAt;
+  }
+
   public start(): void {
     if (!this.options.enabled || this.timer) return;
     this.timer = setInterval(() => {
@@ -113,17 +120,26 @@ export class SessionExpiryProcessor {
     this.isSweeping = true;
     const finalizedSessionIds: string[] = [];
     let recoveredCount = 0;
-
     let sweepScopedLock: AdvisoryLockHandle | null = null;
-    const effectivePool = this.poolOverride ?? getPgPool();
-    if (!this.advisoryLock && effectivePool) {
-      sweepScopedLock = await acquireAdvisoryLock(
-        effectivePool,
-        EXPIRY_PROCESSOR_ADVISORY_LOCK_KEY
-      );
-    }
 
     try {
+      const effectivePool = this.poolOverride ?? getPgPool();
+      if (!this.advisoryLock && effectivePool) {
+        sweepScopedLock = await tryAcquireAdvisoryLock(
+          effectivePool,
+          EXPIRY_PROCESSOR_ADVISORY_LOCK_KEY
+        );
+        if (!sweepScopedLock) {
+          return {
+            sweptCount: 0,
+            finalizedCount: 0,
+            recoveredCount: 0,
+            finalizedSessionIds: [],
+            durationMs: Date.now() - startTime,
+            skipped: "LOCK_HELD",
+          };
+        }
+      }
       // 1. Crash Recovery: Detect and recover sessions stuck in FINALIZING (Phase 2 & Non-Negotiable Invariant 7)
       try {
         const stuckSessions = await this.sessionRepo.findStuckFinalizing(this.options.stuckFinalizingTimeoutMs);
@@ -245,6 +261,7 @@ export class SessionExpiryProcessor {
         }
       }
 
+      this.lastSuccessfulSweepAt = new Date();
       return {
         sweptCount: activeSessions.length,
         finalizedCount: finalizedSessionIds.length,

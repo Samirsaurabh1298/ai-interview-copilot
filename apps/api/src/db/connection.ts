@@ -649,13 +649,14 @@ export function getPgPool(): pg.Pool | null {
 }
 
 /**
- * Acquires a PostgreSQL session advisory lock on a dedicated connection kept checked out
- * until release() is invoked. Rejects with SINGLE_INSTANCE_LOCK_ERROR_MESSAGE if held elsewhere.
+ * Attempts to acquire a PostgreSQL session advisory lock on a dedicated connection without throwing
+ * when held by another worker (returns null if pg_try_advisory_lock returns false).
+ * Database/connection errors still surface to the caller.
  */
-export async function acquireAdvisoryLock(
+export async function tryAcquireAdvisoryLock(
   targetPool: pg.Pool,
   lockKey: number
-): Promise<AdvisoryLockHandle> {
+): Promise<AdvisoryLockHandle | null> {
   const client = await targetPool.connect();
   try {
     const result = await client.query<{ acquired: boolean }>(
@@ -665,7 +666,7 @@ export async function acquireAdvisoryLock(
     const acquired = Boolean(result.rows?.[0]?.acquired);
     if (!acquired) {
       await client.release();
-      throw new Error(SINGLE_INSTANCE_LOCK_ERROR_MESSAGE);
+      return null;
     }
 
     let released = false;
@@ -683,11 +684,24 @@ export async function acquireAdvisoryLock(
       },
     };
   } catch (err) {
-    if (!(err instanceof Error && err.message === SINGLE_INSTANCE_LOCK_ERROR_MESSAGE)) {
-      await client.release();
-    }
+    await client.release();
     throw err;
   }
+}
+
+/**
+ * Acquires a PostgreSQL session advisory lock on a dedicated connection kept checked out
+ * until release() is invoked. Rejects with SINGLE_INSTANCE_LOCK_ERROR_MESSAGE if held elsewhere.
+ */
+export async function acquireAdvisoryLock(
+  targetPool: pg.Pool,
+  lockKey: number
+): Promise<AdvisoryLockHandle> {
+  const handle = await tryAcquireAdvisoryLock(targetPool, lockKey);
+  if (!handle) {
+    throw new Error(SINGLE_INSTANCE_LOCK_ERROR_MESSAGE);
+  }
+  return handle;
 }
 
 /**

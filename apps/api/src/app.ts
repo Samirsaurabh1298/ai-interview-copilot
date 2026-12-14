@@ -191,15 +191,23 @@ async function buildAppWithDatabase(
 ): Promise<FastifyInstance> {
   const { anthropicProvider, googleProvider, openaiProvider, groqProvider, apiInstanceLock } = deps;
 
+  let resolveSweeperHealthDetails:
+    | ((authHeader: string | undefined) => Promise<{ lastSuccessfulSweepAt: string | null } | undefined>)
+    | undefined;
+
   // Health check with database connectivity
-  app.get("/health", async () => {
+  app.get("/health", async (request) => {
     const dbHealth = await checkDatabaseHealth();
+    const sweeper = resolveSweeperHealthDetails
+      ? await resolveSweeperHealthDetails(request.headers.authorization)
+      : undefined;
     return {
       status: dbHealth.healthy ? "healthy" : "degraded",
       timestamp: new Date().toISOString(),
       version: "0.1.0",
       defaultProvider: config.DEFAULT_AI_PROVIDER,
       database: dbHealth,
+      ...(sweeper ? { sweeper } : {}),
     };
   });
 
@@ -403,6 +411,23 @@ async function buildAppWithDatabase(
   app.decorate("submissionService", submissionService);
   app.decorate("expiryProcessor", expiryProcessor);
   app.decorate("retentionProcessor", retentionProcessor);
+
+  resolveSweeperHealthDetails = async (authHeader: string | undefined) => {
+    if (!authHeader) return undefined;
+    try {
+      const authContext = authService.parseAuthHeader(authHeader);
+      await authService.verifyTokenNotRevoked(authContext);
+      if (authContext.role !== "owner" && authContext.role !== "admin") {
+        return undefined;
+      }
+      const lastSweep = expiryProcessor.getLastSuccessfulSweepAt();
+      return {
+        lastSuccessfulSweepAt: lastSweep ? lastSweep.toISOString() : null,
+      };
+    } catch {
+      return undefined;
+    }
+  };
 
   const normalizedAppEnv = (config.APP_ENV || "").trim().toLowerCase();
   const allowDemoTokenRoute =
