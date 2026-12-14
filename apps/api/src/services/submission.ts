@@ -6,13 +6,14 @@ import {
   type TaskSubmissionResult,
   type SingleTestResult,
   type ProgrammingLanguage,
+  type SplitHiddenCheckRequest,
   HARNESS_TAMPER_REVIEW_FLAG,
   SessionState,
   InvalidStateTransitionError,
   SessionLockedError,
   detectHarnessTamperPatterns,
 } from "@ai-copilot/contracts";
-import { CodeRunnerClient, executeSplitHiddenVerification } from "@ai-copilot/code-runner";
+import { CodeRunnerClient } from "@ai-copilot/code-runner";
 import { findFlagshipHiddenProbe } from "../seeds/flagship-challenges.js";
 import type { AssessmentSessionService } from "./session.js";
 import type { CandidateInvitationService } from "./invitation.js";
@@ -233,6 +234,50 @@ export class SubmissionService {
         stdout: "",
         stderr: `Automated sandbox verification unavailable: ${errorMsg}. Candidate code preserved for reviewer rubric evaluation.`,
         exitCode: null,
+      };
+    }
+  }
+
+  private async executeHiddenProbeSafely(
+    req: SplitHiddenCheckRequest,
+    sessionId?: string
+  ): Promise<{
+    status: "SUCCESS" | "FAILURE" | "UNAVAILABLE";
+    passed: boolean | null;
+    tests: SingleTestResult[];
+    durationMs: number;
+    error?: string | undefined;
+  }> {
+    try {
+      const result = this.runnerCoordinator
+        ? await this.runnerCoordinator.executeHiddenVerification({
+          request: req,
+          ...(sessionId ? { sessionId: `${sessionId}:hidden` } : {}),
+        })
+        : await codeRunnerClient.verifyHidden(req);
+      if (result.status === "UNAVAILABLE") {
+        return {
+          status: "UNAVAILABLE",
+          passed: null,
+          tests: [],
+          durationMs: result.durationMs,
+          ...(result.error !== undefined ? { error: result.error } : {}),
+        };
+      }
+      return {
+        status: result.passed ? "SUCCESS" : "FAILURE",
+        passed: result.passed,
+        tests: result.tests,
+        durationMs: result.durationMs,
+        ...(result.error !== undefined ? { error: result.error } : {}),
+      };
+    } catch (err: unknown) {
+      return {
+        status: "UNAVAILABLE",
+        passed: null,
+        tests: [],
+        durationMs: 0,
+        error: err instanceof Error ? err.message : String(err),
       };
     }
   }
@@ -513,29 +558,36 @@ export class SubmissionService {
             );
             let combinedTests = taskSandbox.tests;
             let combinedPassed = taskSandbox.passed;
+            let taskStatus = taskSandbox.status;
             const isRunnerDisabled =
               process.env.RUNNER_EXECUTION_ENABLED === "false" ||
               (process.env.RUNNER_EXECUTION_ENABLED === undefined && process.env.NODE_ENV !== "test");
             const hiddenProbe = !isRunnerDisabled
               ? findFlagshipHiddenProbe({
                 slug: liveTemplateMeta?.slug,
-                taskId: taskDef.id,
-                title: taskDef.title,
               })
               : undefined;
             if (hiddenProbe) {
-              const splitResult = await executeSplitHiddenVerification({
-                language: hiddenProbe.language,
-                files: rawTaskSub.finalFiles,
-                probeCode: hiddenProbe.probeCode,
-                ...(hiddenProbe.probeEntryFile ? { probeEntryFile: hiddenProbe.probeEntryFile } : {}),
-                evaluatorScript: hiddenProbe.evaluatorScript,
-                timeoutMs: 8000,
-                memoryLimitMb: 128,
-              });
-              combinedTests = [...taskSandbox.tests, ...splitResult.tests];
-              combinedPassed =
-                taskSandbox.passed === null ? null : Boolean(taskSandbox.passed && splitResult.passed);
+              const splitResult = await this.executeHiddenProbeSafely(
+                {
+                  language: hiddenProbe.language,
+                  files: rawTaskSub.finalFiles,
+                  probeCode: hiddenProbe.probeCode,
+                  ...(hiddenProbe.probeEntryFile ? { probeEntryFile: hiddenProbe.probeEntryFile } : {}),
+                  evaluatorScript: hiddenProbe.evaluatorScript,
+                  timeoutMs: 8000,
+                  memoryLimitMb: 128,
+                },
+                `${sessionId}:${tId}`
+              );
+              if (splitResult.status === "UNAVAILABLE") {
+                taskStatus = "UNAVAILABLE";
+                combinedPassed = null;
+              } else {
+                combinedTests = [...taskSandbox.tests, ...splitResult.tests];
+                combinedPassed =
+                  taskSandbox.passed === null ? null : Boolean(taskSandbox.passed && splitResult.passed);
+              }
             }
             const pCount = combinedTests.filter((t) => t.passed).length;
             const tCount = combinedTests.length;
@@ -550,6 +602,7 @@ export class SubmissionService {
               codeSubmission: {
                 ...(rawTaskSub.codeSubmission || { code: repoCode, language: repoLang }),
                 testResults: {
+                  status: taskStatus,
                   passed: combinedPassed,
                   passedCount: pCount,
                   totalCount: tCount,

@@ -1,8 +1,11 @@
 import type {
   CodeValidationRequest,
   CodeValidationResponse,
+  SplitHiddenCheckRequest,
+  SplitHiddenCheckResponse,
 } from "@ai-copilot/contracts";
 import { executeCodeInSandbox } from "./runner.js";
+import { executeSplitHiddenVerification } from "./hidden-verifier.js";
 import { OciGvisorExecutionProvider } from "./providers/oci-gvisor.js";
 import type { ExecutionEnvironmentInfo } from "./providers/types.js";
 import {
@@ -94,16 +97,18 @@ export class CodeRunnerClient {
     return this.ociProvider.getEnvironmentInfo();
   }
 
-  public async execute(
-    request: CodeValidationRequest
-  ): Promise<CodeValidationResponse> {
+  private async dispatchRemoteOrFallback<TReq extends { timeoutMs?: number | undefined }, TRes>(
+    endpointPath: "/validate" | "/verify-hidden",
+    request: TReq,
+    localRunner: (req: TReq) => Promise<TRes>
+  ): Promise<TRes> {
     // 1. Attempt dispatch to dedicated standalone runner daemon
     try {
       const controller = new AbortController();
       const timeout = (request.timeoutMs || 5000) + 5000;
       const timer = setTimeout(() => controller.abort(), timeout);
 
-      const res = await fetch(`${this.serviceUrl}/validate`, {
+      const res = await fetch(`${this.serviceUrl}${endpointPath}`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -115,7 +120,7 @@ export class CodeRunnerClient {
       clearTimeout(timer);
 
       if (res.ok) {
-        return (await res.json()) as CodeValidationResponse;
+        return (await res.json()) as TRes;
       }
 
       if (res.status === 429) {
@@ -126,6 +131,13 @@ export class CodeRunnerClient {
       if (res.status === 503) {
         const errBody = (await res.json().catch(() => ({}))) as { message?: string };
         throw new RunnerBusyError(errBody.message);
+      }
+
+      if (res.status === 401 || res.status === 403 || res.status >= 400) {
+        const errBody = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
+        throw new Error(
+          `Code Runner HTTP ${res.status}: ${errBody.message || errBody.error || res.statusText}`
+        );
       }
     } catch (err) {
       if (err instanceof RunnerBusyError || err instanceof RunAlreadyInProgressError) {
@@ -138,13 +150,29 @@ export class CodeRunnerClient {
       }
     }
 
-    // 2. Fallback to hardened local execution if permitted (bounded by local semaphore)
+    // 2. Fallback to hardened local execution ONLY if permitted (bounded by local semaphore)
     const release = await this.localSemaphore.acquire(this.queueTimeoutMs);
     try {
-      return await executeCodeInSandbox(request);
+      return await localRunner(request);
     } finally {
       release();
     }
+  }
+
+  public async execute(
+    request: CodeValidationRequest
+  ): Promise<CodeValidationResponse> {
+    return this.dispatchRemoteOrFallback("/validate", request, (req) =>
+      executeCodeInSandbox(req)
+    );
+  }
+
+  public async verifyHidden(
+    request: SplitHiddenCheckRequest
+  ): Promise<SplitHiddenCheckResponse> {
+    return this.dispatchRemoteOrFallback("/verify-hidden", request, (req) =>
+      executeSplitHiddenVerification(req)
+    );
   }
 }
 

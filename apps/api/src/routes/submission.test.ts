@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { buildApp } from "../app.js";
 import type { FastifyInstance } from "fastify";
 import type { AppConfig } from "../config.js";
+import { findFlagshipHiddenProbe } from "../seeds/flagship-challenges.js";
 import {
   ensurePublishedVersionId,
   getSeededAcmeAuth,
@@ -316,5 +317,103 @@ export function filterAndSortTickets(
         f.includes("Harness-tampering pattern detected — inspect diff.")
       )
     ).toBe(true);
+  });
+
+  it("S-1: seals flagship submission with UNAVAILABLE hidden status when runner is unreachable (never executes locally)", async () => {
+    const prevRunnerUrl = process.env.CODE_RUNNER_URL;
+    const prevRunnerEnabled = process.env.RUNNER_EXECUTION_ENABLED;
+    process.env.CODE_RUNNER_URL = "http://127.0.0.1:59997";
+    process.env.RUNNER_EXECUTION_ENABLED = "true";
+
+    const deadRunnerApp = await buildApp({
+      ...testConfig,
+      RUNNER_EXECUTION_ENABLED: true,
+    });
+    await deadRunnerApp.ready();
+
+    try {
+      const { orgId, token: interviewerToken } = await getSeededAcmeAuth(deadRunnerApp, "priya@acme.corp");
+      const { token: ownerToken } = await getSeededAcmeAuth(deadRunnerApp, "lead@acme.corp");
+
+      const cloneRes = await deadRunnerApp.inject({
+        method: "POST",
+        url: "/api/v1/templates/flagship/flagship-systems-rate-limiter/clone",
+        headers: { authorization: `Bearer ${ownerToken}` },
+        payload: { organizationId: orgId },
+      });
+      expect(cloneRes.statusCode).toBe(201);
+      const template = JSON.parse(cloneRes.body);
+      const versionId = await ensurePublishedVersionId(deadRunnerApp, orgId, template.id, ownerToken);
+
+      const invited = await issueInvitedCandidateSession(
+        deadRunnerApp,
+        orgId,
+        template.id,
+        interviewerToken,
+        {
+          candidateName: "Unreachable Runner Candidate",
+          candidateEmail: "unreachable@example.com",
+          versionId,
+        }
+      );
+
+      // Force allowLocalFallback=false on the submission coordinator's runnerClient
+      const submissionService = (deadRunnerApp as any).submissionService;
+      submissionService["runnerCoordinator"]["runnerClient"]["allowLocalFallback"] = false;
+
+      const taskId = template.tasks[0].id;
+      const submitRes = await deadRunnerApp.inject({
+        method: "POST",
+        url: `/api/v1/sessions/${invited.sessionId}/submit`,
+        headers: { Authorization: `Bearer ${invited.candidateToken}` },
+        payload: {
+          finalCode: template.starterCode,
+          technicalExplanation: "Runner offline test",
+          taskSubmissions: {
+            [taskId]: {
+              taskId,
+              status: "completed",
+              finalFiles: template.tasks[0].config.starterFiles,
+            },
+          },
+        },
+      });
+
+      expect(submitRes.statusCode).toBe(200);
+      const body = JSON.parse(submitRes.body);
+      expect(body.submissionFingerprint).toBeDefined();
+      expect(body.artifact.testExecutionLog.status).toBe("UNAVAILABLE");
+      const taskResult = body.artifact.taskSubmissions?.[taskId];
+      expect(taskResult?.codeSubmission?.testResults?.status).toBe("UNAVAILABLE");
+    } finally {
+      await deadRunnerApp.close();
+      if (prevRunnerUrl === undefined) {
+        delete process.env.CODE_RUNNER_URL;
+      } else {
+        process.env.CODE_RUNNER_URL = prevRunnerUrl;
+      }
+      if (prevRunnerEnabled === undefined) {
+        delete process.env.RUNNER_EXECUTION_ENABLED;
+      } else {
+        process.env.RUNNER_EXECUTION_ENABLED = prevRunnerEnabled;
+      }
+    }
+  });
+
+  it("S-1: matches flagship hidden probes by template slug only (no title/taskId spoofing)", () => {
+    expect(findFlagshipHiddenProbe({ slug: "flagship-systems-rate-limiter" })).toBeDefined();
+    expect(
+      findFlagshipHiddenProbe({
+        slug: "custom-org-challenge",
+        title: "Sliding-Window Rate Limiter & Token Store",
+        taskId: "task_flagship_systems_rate_limiter",
+      })
+    ).toBeUndefined();
+    expect(
+      findFlagshipHiddenProbe({
+        title: "Sliding-Window Rate Limiter & Token Store",
+        taskId: "task_flagship_systems_rate_limiter",
+      })
+    ).toBeUndefined();
   });
 });

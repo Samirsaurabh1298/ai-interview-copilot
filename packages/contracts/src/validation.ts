@@ -57,3 +57,34 @@ export const CodeValidationResponseSchema = z.object({
 
 export type CodeValidationResponse = z.infer<typeof CodeValidationResponseSchema>;
 
+export const SplitHiddenCheckLanguageSchema = z.enum([
+  "typescript",
+  "javascript",
+  "python",
+]);
+export type SplitHiddenCheckLanguage = z.infer<typeof SplitHiddenCheckLanguageSchema>;
+
+export const SplitHiddenCheckRequestSchema = z.object({
+  sessionId: z.string().optional(),
+  language: SplitHiddenCheckLanguageSchema,
+  files: z.record(z.string(), z.string()),
+  probeCode: z.string().min(1, "Probe code cannot be empty"),
+  probeEntryFile: z.string().optional(),
+  evaluatorScript: z.string().min(1, "Evaluator script cannot be empty"),
+  timeoutMs: z.number().int().min(500).max(15000).optional(),
+  memoryLimitMb: z.number().int().min(32).max(512).optional(),
+});
+export type SplitHiddenCheckRequest = z.infer<typeof SplitHiddenCheckRequestSchema>;
+
+export const SplitHiddenCheckResponseSchema = z.object({
+  success: z.boolean(),
+  passed: z.boolean(),
+  tests: z.array(SingleTestResultSchema).default([]),
+  durationMs: z.number().nonnegative(),
+  observations: z.unknown().optional(),
+  status: z.enum(["SUCCESS", "FAILURE", "NOT_RUN", "UNAVAILABLE"]).optional(),
+  error: z.string().optional(),
+});
+export type SplitHiddenCheckResponse = z.infer<typeof SplitHiddenCheckResponseSchema>;
+
+

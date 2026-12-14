@@ -8,6 +8,8 @@ import type {
   CodeValidationResponse,
   LanguageRuntimeProfile,
   SingleTestResult,
+  SplitHiddenCheckRequest,
+  SplitHiddenCheckResponse,
 } from "@ai-copilot/contracts";
 import { LANGUAGE_RUNTIME_PROFILES } from "@ai-copilot/contracts";
 import type { ExecutionProvider, ExecutionEnvironmentInfo } from "./types.js";
@@ -21,6 +23,11 @@ import {
   parseMarkerResults,
   type MarkerPair,
 } from "../runner.js";
+import {
+  prepareSplitHiddenCandidateWorkspace,
+  parseSplitProbeObservations,
+  runSplitEvaluatorProcess,
+} from "../hidden-verifier.js";
 import { prepareGoWorkspace, parseGoTestOutput } from "../compilers.js";
 
 export class OciGvisorExecutionProvider implements ExecutionProvider {
@@ -406,6 +413,127 @@ export class OciGvisorExecutionProvider implements ExecutionProvider {
     } finally {
       try {
         fs.rmSync(tmpDir, { recursive: true, force: true });
+      } catch {}
+    }
+  }
+
+  public async executeSplitHidden(
+    request: SplitHiddenCheckRequest,
+    profile: LanguageRuntimeProfile
+  ): Promise<SplitHiddenCheckResponse> {
+    const startTime = Date.now();
+    const env = await this.getEnvironmentInfo();
+    if (env.status === "blocked") {
+      return {
+        success: false,
+        passed: false,
+        tests: [],
+        durationMs: 0,
+        status: "UNAVAILABLE",
+        error: env.blockReason,
+      };
+    }
+
+    if (!profile.digestVerified && process.env.ALLOW_UNVERIFIED_RUNNER_DIGESTS !== "true") {
+      return {
+        success: false,
+        passed: false,
+        tests: [],
+        durationMs: 0,
+        status: "UNAVAILABLE",
+        error:
+          "UNVERIFIED_IMAGE_DIGEST: Container image digest has not been built/verified via Staging Gate 2.",
+      };
+    }
+
+    const candidateDir = fs.mkdtempSync(path.join(os.tmpdir(), "ai-copilot-oci-probe-"));
+    const evalDir = fs.mkdtempSync(path.join(os.tmpdir(), "ai-copilot-oci-eval-"));
+    try {
+      const markers = {
+        probeStart: `###PROBE_${crypto.randomBytes(16).toString("hex")}_START###`,
+        probeEnd: `###PROBE_${crypto.randomBytes(16).toString("hex")}_END###`,
+      };
+
+      const prepared = prepareSplitHiddenCandidateWorkspace({
+        candidateDir,
+        req: request,
+        markers,
+        forContainer: true,
+      });
+      if (!prepared.ok) {
+        return {
+          success: prepared.success,
+          passed: false,
+          tests: [],
+          durationMs: Date.now() - startTime,
+          status: "FAILURE",
+          error: prepared.error,
+        };
+      }
+
+      const args: string[] = [
+        "run",
+        "--rm",
+        "-i",
+        "--network=none",
+        `--memory=${Math.min(request.memoryLimitMb || profile.memoryLimitMb, 512)}m`,
+        `--cpus=${profile.cpuQuota}`,
+        `--pids-limit=${profile.pidLimit}`,
+        "--read-only",
+        "--tmpfs=/tmp:rw,exec,nosuid,size=64m",
+        "--user=1000:1000",
+        "-v",
+        `${candidateDir}:/workspace:rw`,
+        "-w",
+        "/workspace",
+      ];
+      if (env.gvisorVersion) {
+        args.splice(1, 0, "--runtime=runsc");
+      }
+      args.push(profile.imageDigest, ...prepared.containerCmd);
+
+      const child = spawnSync(env.containerEngine, args, {
+        encoding: "utf8",
+        timeout: request.timeoutMs ?? 8000,
+        windowsHide: true,
+        input: prepared.probeStdin,
+      });
+
+      if (child.error || (child.status ?? 1) !== 0) {
+        return {
+          success: true,
+          passed: false,
+          tests: [],
+          durationMs: Date.now() - startTime,
+          status: "FAILURE",
+          error: child.error?.message || child.stderr?.trim() || `Probe exited with code ${child.status}`,
+        };
+      }
+
+      const parsedObs = parseSplitProbeObservations(child.stdout || "", markers);
+      if (!parsedObs.ok) {
+        return {
+          success: true,
+          passed: false,
+          tests: [],
+          durationMs: Date.now() - startTime,
+          status: "FAILURE",
+          error: parsedObs.error,
+        };
+      }
+
+      return await runSplitEvaluatorProcess({
+        evalDir,
+        observations: parsedObs.observations,
+        evaluatorScript: request.evaluatorScript,
+        startTime,
+      });
+    } finally {
+      try {
+        fs.rmSync(candidateDir, { recursive: true, force: true });
+      } catch {}
+      try {
+        fs.rmSync(evalDir, { recursive: true, force: true });
       } catch {}
     }
   }

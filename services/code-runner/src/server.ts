@@ -2,10 +2,12 @@ import crypto from "node:crypto";
 import fastify, { FastifyRequest, FastifyReply } from "fastify";
 import {
   CodeValidationRequestSchema,
+  SplitHiddenCheckRequestSchema,
   isWeakOrPlaceholderSecret,
   LANGUAGE_RUNTIME_PROFILES,
 } from "@ai-copilot/contracts";
 import { executeCodeInSandbox } from "./runner.js";
+import { executeSplitHiddenVerification } from "./hidden-verifier.js";
 import { OciGvisorExecutionProvider } from "./providers/oci-gvisor.js";
 import { BoundedSemaphore, RunnerBusyError } from "./semaphore.js";
 
@@ -169,6 +171,64 @@ export async function buildRunnerServer(options?: RunnerServerOptions) {
         });
       }
       request.log.error({ err }, "Sandbox execution error");
+      return reply.status(500).send({
+        error: "Execution failed",
+        message: err instanceof Error ? err.message : "Internal sandbox failure",
+      });
+    }
+  });
+
+  app.post("/verify-hidden", { preHandler: authenticate }, async (request, reply) => {
+    const parseResult = SplitHiddenCheckRequestSchema.safeParse(request.body);
+    if (!parseResult.success) {
+      return reply.status(400).send({
+        error: "Validation failed",
+        details: parseResult.error.format(),
+      });
+    }
+
+    try {
+      const release = await semaphore.acquire(queueTimeoutMs);
+      try {
+        const profile =
+          LANGUAGE_RUNTIME_PROFILES[parseResult.data.language] ||
+          LANGUAGE_RUNTIME_PROFILES.typescript;
+
+        let result;
+        if (executionMode === "oci") {
+          result = await ociProvider.executeSplitHidden(parseResult.data, profile);
+        } else if (executionMode === "local") {
+          result = await executeSplitHiddenVerification(parseResult.data);
+        } else if (await ociProvider.isAvailable()) {
+          result = await ociProvider.executeSplitHidden(parseResult.data, profile);
+        } else if (allowLocalFallback) {
+          result = await executeSplitHiddenVerification(parseResult.data);
+        } else {
+          const envInfo = await ociProvider.getEnvironmentInfo();
+          result = {
+            success: false,
+            passed: false,
+            tests: [],
+            durationMs: 0,
+            status: "UNAVAILABLE" as const,
+            error:
+              envInfo.blockReason ||
+              "OCI_EXECUTION_BLOCKED: Container sandbox (Podman/Docker + runsc) is unavailable and local fallback is disabled.",
+          };
+        }
+        return reply.status(200).send(result);
+      } finally {
+        release();
+      }
+    } catch (err: unknown) {
+      if (err instanceof RunnerBusyError) {
+        return reply.status(503).send({
+          error: "RUNNER_BUSY",
+          status: "UNAVAILABLE",
+          message: err.message,
+        });
+      }
+      request.log.error({ err }, "Split hidden verification error");
       return reply.status(500).send({
         error: "Execution failed",
         message: err instanceof Error ? err.message : "Internal sandbox failure",

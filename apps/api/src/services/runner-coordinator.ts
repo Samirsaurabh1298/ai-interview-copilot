@@ -2,6 +2,8 @@ import crypto from "node:crypto";
 import type {
   CodeValidationRequest,
   CodeValidationResponse,
+  SplitHiddenCheckRequest,
+  SplitHiddenCheckResponse,
 } from "@ai-copilot/contracts";
 import {
   BoundedSemaphore,
@@ -101,6 +103,50 @@ export class RunnerExecutionCoordinator {
       )
       .digest("hex");
 
+    const runner = executeFn ?? ((req: CodeValidationRequest) => this.runnerClient.execute(req));
+    return this.executeCoordinated({
+      payloadHash,
+      sessionId,
+      orgId,
+      run: () => runner(request),
+    });
+  }
+
+  public async executeHiddenVerification(params: {
+    request: SplitHiddenCheckRequest;
+    sessionId?: string | undefined;
+    orgId?: string | undefined;
+    verifyFn?: ((req: SplitHiddenCheckRequest) => Promise<SplitHiddenCheckResponse>) | undefined;
+  }): Promise<SplitHiddenCheckResponse> {
+    const { request, sessionId, orgId, verifyFn } = params;
+    const payloadHash = crypto
+      .createHash("sha256")
+      .update(
+        JSON.stringify({
+          kind: "verify-hidden",
+          language: request.language,
+          files: request.files,
+          probeEntryFile: request.probeEntryFile ?? null,
+        })
+      )
+      .digest("hex");
+
+    const verifier = verifyFn ?? ((req: SplitHiddenCheckRequest) => this.runnerClient.verifyHidden(req));
+    return this.executeCoordinated({
+      payloadHash,
+      sessionId,
+      orgId,
+      run: () => verifier(request),
+    });
+  }
+
+  private async executeCoordinated<TRes>(params: {
+    payloadHash: string;
+    sessionId?: string | undefined;
+    orgId?: string | undefined;
+    run: () => Promise<TRes>;
+  }): Promise<TRes> {
+    const { payloadHash, sessionId, orgId, run } = params;
     const jobId = `rjob_${crypto.randomUUID()}`;
 
     if (sessionId) {
@@ -187,8 +233,7 @@ export class RunnerExecutionCoordinator {
 
       try {
         await this.persistWithRetry(() => this.repo.markRunning(jobId), "markRunning");
-        const runner = executeFn ?? ((req: CodeValidationRequest) => this.runnerClient.execute(req));
-        const response = await runner(request);
+        const response = await run();
         await this.persistWithRetry(
           () => this.repo.markCompleted(jobId, response as unknown as Record<string, unknown>),
           "markCompleted"

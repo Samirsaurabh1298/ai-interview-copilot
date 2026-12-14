@@ -1720,16 +1720,15 @@ export function loadExternalFlagshipChallenges(seedPath: string): FlagshipChalle
 
 export function findFlagshipHiddenProbe(opts: {
   slug?: string | undefined;
-  taskId?: string | undefined;
-  title?: string | undefined;
 }): HiddenDataProbeSpec | undefined {
+  const normalizedSlug = opts.slug?.trim();
+  if (!normalizedSlug) {
+    return undefined;
+  }
+
   const matchSpec = (list: FlagshipChallengeSpec[]): HiddenDataProbeSpec | undefined => {
     for (const c of list) {
-      if (
-        (opts.slug && (c.slug === opts.slug || opts.slug.startsWith(`${c.slug}-`))) ||
-        (opts.taskId && opts.taskId === `task_${c.id}`) ||
-        (opts.title && c.title === opts.title)
-      ) {
+      if (c.slug === normalizedSlug || normalizedSlug.startsWith(`${c.slug}-`)) {
         return c.hiddenDataProbe;
       }
     }
