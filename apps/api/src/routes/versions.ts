@@ -1,13 +1,31 @@
 import type { FastifyPluginAsync } from "fastify";
-import { PublishVersionRequestSchema, type AuthUserContext } from "@ai-copilot/contracts";
+import { PublishVersionRequestSchema, type AuthUserContext, type AssessmentTemplate } from "@ai-copilot/contracts";
 import type { AssessmentVersioningService } from "../services/versioning.js";
 import { VersionNotFoundError } from "../services/versioning.js";
 import type { AssessmentTemplateService } from "../services/template.js";
 import type { AuthService } from "../services/auth.js";
+import { findFlagshipHiddenProbe } from "../seeds/flagship-challenges.js";
 import {
   TenantAccessDeniedError,
   AuthorizationError,
 } from "../services/auth.js";
+
+export function collectMissingHiddenProbeWarnings(template?: AssessmentTemplate): string[] {
+  if (!template?.tasks) return [];
+  const hasTemplateProbe = Boolean(findFlagshipHiddenProbe({ slug: template.slug }));
+  const warnings: string[] = [];
+  for (const task of template.tasks) {
+    if (task.type === "repository_task" || task.type === "coding_challenge") {
+      const taskHasProbe = hasTemplateProbe || Boolean((task.config as Record<string, unknown>)?.hiddenDataProbe);
+      if (!taskHasProbe) {
+        warnings.push(
+          `Task "${task.title}" (${task.type}) has no out-of-process hidden probe; grading relies on advisory in-process tests that can be gamed.`
+        );
+      }
+    }
+  }
+  return warnings;
+}
 
 export const versionsRoutes: FastifyPluginAsync<{
   versioningService: AssessmentVersioningService;
@@ -55,7 +73,12 @@ export const versionsRoutes: FastifyPluginAsync<{
       }
 
       const version = await versioningService.publishVersion(parse.data, templateService);
-      return reply.status(201).send(version);
+      const liveTemplate = templateService.getTemplateById(parse.data.organizationId, parse.data.templateId);
+      const warnings = collectMissingHiddenProbeWarnings(liveTemplate);
+      return reply.status(201).send({
+        ...version,
+        ...(warnings.length > 0 ? { warnings } : {}),
+      });
     } catch (err) {
       if (err instanceof TenantAccessDeniedError || err instanceof AuthorizationError) {
         return reply.status(403).send({ error: "FORBIDDEN", message: err.message });

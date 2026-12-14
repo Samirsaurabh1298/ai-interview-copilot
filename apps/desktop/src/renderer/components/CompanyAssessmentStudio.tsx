@@ -14,7 +14,7 @@ import type {
   PublishVersionRequest,
   Organization,
 } from "@ai-copilot/contracts";
-import { scrubTaskForCandidate } from "@ai-copilot/contracts";
+import { scrubTaskForCandidate, hasBuiltInSplitHiddenProbe } from "@ai-copilot/contracts";
 import { ApiClient } from "../services/apiClient.js";
 import {
   ArrowLeft,
@@ -1828,6 +1828,32 @@ export const CompanyAssessmentStudio: React.FC<CompanyAssessmentStudioProps> = (
                   </li>
                 </ul>
               </div>
+
+              {(() => {
+                const unprobedTasks = tasks.filter(
+                  (t) =>
+                    (t.type === "repository_task" || t.type === "coding_challenge") &&
+                    !hasBuiltInSplitHiddenProbe(initialTemplate?.slug) &&
+                    !(t.config as Record<string, unknown> | undefined)?.hiddenDataProbe
+                );
+                if (unprobedTasks.length === 0) return null;
+                return (
+                  <div
+                    role="alert"
+                    className="p-3.5 rounded-xl border border-amber-300 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/30 flex items-start gap-2.5 text-xs text-amber-900 dark:text-amber-200"
+                  >
+                    <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                    <div className="space-y-1">
+                      <span className="font-bold block">
+                        Advisory Grading Warning: {unprobedTasks.length} coding/repository task(s) have no out-of-process hidden probe
+                      </span>
+                      <p className="text-[11px] leading-relaxed">
+                        Tasks without a split hidden probe ({unprobedTasks.map((t) => `"${t.title}"`).join(", ")}) rely on in-process tests that a determined candidate can game. Reviewers should verify the code diff and defense answers for those tasks.
+                      </p>
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
 
             <div className="pt-2 flex justify-end gap-3">

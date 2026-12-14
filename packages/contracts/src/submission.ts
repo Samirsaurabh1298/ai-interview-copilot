@@ -27,9 +27,36 @@ export const TestExecutionStatusSchema = z.enum([
 ]);
 export type TestExecutionStatus = z.infer<typeof TestExecutionStatusSchema>;
 
+export const TRUST_LEVEL_VERIFIED_OUT_OF_PROCESS =
+  "Verified out-of-process (hidden probe)" as const;
+export const TRUST_LEVEL_IN_PROCESS_ADVISORY =
+  "In-process tests — advisory, can be gamed" as const;
+
+export const TestVerificationTrustLevelSchema = z.enum([
+  TRUST_LEVEL_VERIFIED_OUT_OF_PROCESS,
+  TRUST_LEVEL_IN_PROCESS_ADVISORY,
+]);
+export type TestVerificationTrustLevel = z.infer<typeof TestVerificationTrustLevelSchema>;
+
+export const FLAGSHIP_SPLIT_PROBE_SLUGS = [
+  "flagship-frontend-ticket-queue",
+  "flagship-backend-checkout-pipeline",
+  "flagship-backend-webhook-queue",
+  "flagship-systems-rate-limiter",
+] as const;
+
+export function hasBuiltInSplitHiddenProbe(slug?: string | null): boolean {
+  const normalized = slug?.trim();
+  if (!normalized) return false;
+  return FLAGSHIP_SPLIT_PROBE_SLUGS.some(
+    (base) => base === normalized || normalized.startsWith(`${base}-`)
+  );
+}
+
 export const TestExecutionLogSchema = z.object({
   status: TestExecutionStatusSchema.default("SUCCESS"),
   statusReason: z.string().optional(),
+  trustLevel: TestVerificationTrustLevelSchema.optional(),
   success: z.boolean(),
   passed: z.boolean().nullable().optional(),
   passedCount: z.number().int(),

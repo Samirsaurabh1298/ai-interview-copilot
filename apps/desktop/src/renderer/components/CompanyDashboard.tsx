@@ -97,6 +97,7 @@ import type {
   DataRetentionDays,
   OverrideAuditReport,
 } from "@ai-copilot/contracts";
+import { TestTrustBadge } from "./TestTrustBadge.js";
 
 const RUBRIC_DIMENSIONS: {
   id: RubricDimensionId;
@@ -4267,11 +4268,12 @@ describe("useDebouncedFetch verification suite", () => {
 
               {/* Metrics Grid */}
               <div className="grid grid-cols-4 gap-3">
-                <div className="p-3 rounded-xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-[#111827]">
+                <div className="p-3 rounded-xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-[#111827] space-y-1">
                   <span className="text-[10px] text-slate-400 uppercase tracking-wider block">Sandbox Tests</span>
-                  <span className="font-bold text-emerald-600 dark:text-emerald-400 text-sm">
+                  <span className="font-bold text-emerald-600 dark:text-emerald-400 text-sm block">
                     {selectedSubmissionArtifact.testExecutionLog.passedCount} / {selectedSubmissionArtifact.testExecutionLog.totalCount} Passed
                   </span>
+                  <TestTrustBadge trustLevel={selectedSubmissionArtifact.testExecutionLog.trustLevel} />
                 </div>
                 <div className="p-3 rounded-xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-[#111827]">
                   <span className="text-[10px] text-slate-400 uppercase tracking-wider block">Diff Stats</span>
@@ -4365,6 +4367,45 @@ describe("useDebouncedFetch verification suite", () => {
                   {selectedSubmissionArtifact.codeDiff.unifiedDiff}
                 </pre>
               </div>
+
+              {/* Per-Task Verification Trust Breakdown (S-3) */}
+              {selectedSubmissionArtifact.taskSubmissions &&
+                Object.values(selectedSubmissionArtifact.taskSubmissions).some(
+                  (ts) => ts.codeSubmission?.testResults
+                ) && (
+                  <div className="space-y-1.5">
+                    <span className="font-semibold text-slate-900 dark:text-white text-xs block">
+                      Per-Task Verification Trust Breakdown:
+                    </span>
+                    <div className="space-y-1.5">
+                      {Object.values(selectedSubmissionArtifact.taskSubmissions)
+                        .filter((ts) => ts.codeSubmission?.testResults)
+                        .map((ts) => {
+                          const tr = ts.codeSubmission?.testResults as {
+                            passedCount?: number;
+                            totalCount?: number;
+                            trustLevel?: "Verified out-of-process (hidden probe)" | "In-process tests — advisory, can be gamed";
+                          };
+                          return (
+                            <div
+                              key={ts.taskId}
+                              className="p-2.5 rounded-lg border border-slate-200 dark:border-gray-800 bg-white dark:bg-[#111827] flex items-center justify-between gap-2 text-xs"
+                            >
+                              <div className="flex items-center gap-2 font-mono">
+                                <span className="text-slate-700 dark:text-gray-200 font-semibold">
+                                  {ts.taskId}
+                                </span>
+                                <span className="text-slate-400">
+                                  {tr?.passedCount ?? 0} / {tr?.totalCount ?? 0} Passed
+                                </span>
+                              </div>
+                              <TestTrustBadge trustLevel={tr?.trustLevel} />
+                            </div>
+                          );
+                        })}
+                    </div>
+                  </div>
+                )}
 
               {/* Sandbox Test Assertions Output */}
               <div className="space-y-1.5">

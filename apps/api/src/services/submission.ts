@@ -7,7 +7,10 @@ import {
   type SingleTestResult,
   type ProgrammingLanguage,
   type SplitHiddenCheckRequest,
+  type TestVerificationTrustLevel,
   HARNESS_TAMPER_REVIEW_FLAG,
+  TRUST_LEVEL_VERIFIED_OUT_OF_PROCESS,
+  TRUST_LEVEL_IN_PROCESS_ADVISORY,
   SessionState,
   InvalidStateTransitionError,
   SessionLockedError,
@@ -526,6 +529,8 @@ export class SubmissionService {
               codeSubmission: {
                 ...rawTaskSub.codeSubmission,
                 testResults: {
+                  status: taskSandbox.status,
+                  trustLevel: TRUST_LEVEL_IN_PROCESS_ADVISORY,
                   passed: taskSandbox.passed,
                   passedCount: pCount,
                   totalCount: tCount,
@@ -559,6 +564,7 @@ export class SubmissionService {
             let combinedTests = taskSandbox.tests;
             let combinedPassed = taskSandbox.passed;
             let taskStatus = taskSandbox.status;
+            let verifiedOutOfProcess = false;
             const isRunnerDisabled =
               process.env.RUNNER_EXECUTION_ENABLED === "false" ||
               (process.env.RUNNER_EXECUTION_ENABLED === undefined && process.env.NODE_ENV !== "test");
@@ -584,11 +590,15 @@ export class SubmissionService {
                 taskStatus = "UNAVAILABLE";
                 combinedPassed = null;
               } else {
+                verifiedOutOfProcess = true;
                 combinedTests = [...taskSandbox.tests, ...splitResult.tests];
                 combinedPassed =
                   taskSandbox.passed === null ? null : Boolean(taskSandbox.passed && splitResult.passed);
               }
             }
+            const taskTrustLevel: TestVerificationTrustLevel = verifiedOutOfProcess
+              ? TRUST_LEVEL_VERIFIED_OUT_OF_PROCESS
+              : TRUST_LEVEL_IN_PROCESS_ADVISORY;
             const pCount = combinedTests.filter((t) => t.passed).length;
             const tCount = combinedTests.length;
             const taskPoints = taskDef.points ?? taskDef.weight ?? 25;
@@ -603,6 +613,7 @@ export class SubmissionService {
                 ...(rawTaskSub.codeSubmission || { code: repoCode, language: repoLang }),
                 testResults: {
                   status: taskStatus,
+                  trustLevel: taskTrustLevel,
                   passed: combinedPassed,
                   passedCount: pCount,
                   totalCount: tCount,
@@ -725,6 +736,15 @@ export class SubmissionService {
     const reviewFlags =
       tamperPatterns.length > 0 ? [HARNESS_TAMPER_REVIEW_FLAG] : undefined;
 
+    const taskTrustLevels = Object.values(evaluatedTaskSubmissions)
+      .map((ts) => ts.codeSubmission?.testResults?.trustLevel as TestVerificationTrustLevel | undefined)
+      .filter((tl): tl is TestVerificationTrustLevel => Boolean(tl));
+    const overallTrustLevel: TestVerificationTrustLevel =
+      taskTrustLevels.length > 0 &&
+      taskTrustLevels.every((tl) => tl === TRUST_LEVEL_VERIFIED_OUT_OF_PROCESS)
+        ? TRUST_LEVEL_VERIFIED_OUT_OF_PROCESS
+        : TRUST_LEVEL_IN_PROCESS_ADVISORY;
+
     // 6. Assemble complete pre-fingerprint payload covering all evidence (Phase 3)
     const artifactDraft: Omit<SubmissionArtifact, "submissionFingerprint"> = {
       id: submissionId,
@@ -741,6 +761,7 @@ export class SubmissionService {
       testExecutionLog: {
         status: sandboxResult.status,
         statusReason: sandboxResult.statusReason,
+        trustLevel: overallTrustLevel,
         success: sandboxResult.success,
         passed: sandboxResult.passed,
         passedCount,

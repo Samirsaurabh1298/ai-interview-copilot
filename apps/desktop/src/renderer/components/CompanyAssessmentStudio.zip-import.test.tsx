@@ -145,4 +145,18 @@ describe("Loop 15.1.0 I-5: CompanyAssessmentStudio ZIP Import via ApiClient", ()
     expect(filenameArg).toBe("repo-sample.zip");
     expect(await findByText(/Imported 1 files from 'repo-sample\.zip'/i)).toBeTruthy();
   });
+
+  it("S-3: warns when publishing a repository_task or coding_challenge without a hidden probe", async () => {
+    const { findByText, getByText } = render(
+      <CompanyAssessmentStudio
+        organization={mockOrg}
+        initialTemplate={mockRepoTemplate}
+        onClose={() => {}}
+        onSaved={() => {}}
+      />
+    );
+
+    fireEvent.click(getByText("4. Publish Version"));
+    expect(await findByText(/no out-of-process hidden probe/i)).toBeTruthy();
+  });
 });
